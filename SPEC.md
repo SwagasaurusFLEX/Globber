@@ -1,0 +1,715 @@
+# Globber — Specification v0.1 (draft for review)
+
+Status: **written, not reviewed.** No code exists yet. Nothing in this document has been compiled, tested or deployed.
+Date: 2026-12-02. Author: Claude Code for Ooze Labs. Owner: David.
+
+Sections 1–2 are plain language. Sections 3 onward are the engineering spec. Section 12 lists the decisions
+David needs to make before code is written.
+
+---
+
+## 1. What Globber is
+
+Globber is a Solana token launchpad. Like pump.fun, a new coin first trades against a **bonding curve** (a formula
+that sets the price from how much has been bought), and once enough quote (SOL) has been raised it **graduates** to a
+normal AMM pool with locked liquidity.
+
+The difference: on Globber, the curve phase runs as **frequent batch auctions**. Orders are not filled one by one.
+They are collected for a short, unpredictable window of a few slots (about 1–2 seconds), then filled **all together at
+one price**. That window and its orders are called a **glob**.
+
+Same glob, same price. Whether your order landed first or last inside a glob changes nothing, so there is nothing to
+gain by paying for position: no reason for priority-fee wars, Jito tips, or bundlers racing to be first in the block.
+
+### 1.1 What a batch auction is
+
+A continuous market fills each order the moment it arrives. On a bonding curve that means every buy pushes the price
+up for the next buyer, so the earliest buyer gets the best price and the earliest seller gets the best exit. Speed is
+worth money, so people pay for it.
+
+A batch auction waits, collects everyone who wants to trade during a window, and then finds **one price** that works
+for the whole group. Buyers and sellers inside the batch are matched against each other first. Only the leftover
+imbalance (the *net* flow) moves the curve. Everyone gets the same price.
+
+### 1.2 Worked example
+
+The curve holds 100 SOL and 1,000M tokens of (virtual) reserves. The current price is 0.1 SOL per million tokens.
+During one glob these orders arrive, in some order nobody controls:
+
+| Who   | Order                  |
+|-------|------------------------|
+| Alice | buy with 5 SOL         |
+| Bob   | buy with 3 SOL         |
+| Carol | buy with 2 SOL         |
+| Dan   | sell 20M tokens        |
+
+Totals: buys B = 10 SOL, sells S = 20M tokens. Globber's clearing price (derived in section 6) is
+
+```
+p = (100 + 10) / (1000 + 20) = 0.107843 SOL per million tokens
+```
+
+| Who   | Gets on Globber | Range on a normal curve, depending on position |
+|-------|-----------------|------------------------------------------------|
+| Alice | 46.36M tokens   | 43.29M (last) to 49.50M (best position)        |
+| Bob   | 27.82M tokens   |                                                |
+| Carol | 18.55M tokens   |                                                |
+| Dan   | 2.157 SOL       | 1.961 SOL (first) to 2.368 SOL (last)          |
+
+Dan's 20M tokens cancel part of the buying. The curve only absorbs the net: it takes in 7.843 SOL and pays out
+72.73M tokens, ending at 107.843 SOL / 927.27M tokens. The product of the reserves is unchanged
+(107.843 × 927.27 = 100,000), so the curve moved exactly as if one net buy of 7.843 SOL had happened.
+
+On a normal curve Alice's result swings by about 14% depending on where she lands. On Globber it does not depend on
+position at all.
+
+### 1.3 Where batch auctions are already used (verified 2026-12-02)
+
+- **Stock exchanges.** NYSE runs an opening auction at 9:30 ET and a closing auction at 4:00 ET
+  ([NYSE trading info](https://www.nyse.com/markets/nyse/trading-info)). Orders are collected and crossed at a
+  single price. *(The NYSE page lists the auctions. The single-price detail is standard market-structure knowledge
+  that I did not confirm on that page.)*
+- **Budish, Cramton & Shim (2015)**, "The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design
+  Response", *Quarterly Journal of Economics* 130(4):1547–1621. Proposes treating time as discrete and running
+  uniform-price double auctions every ~100 ms to end the latency arms race. This is the academic basis for Globber.
+- **CoW Protocol (Ethereum).** Collects intents off-chain and auctions batches to solvers. Orders on the same
+  directed pair in one auction settle at a uniform price
+  ([docs](https://docs.cow.fi/cow-protocol/concepts/introduction/fair-combinatorial-auction)).
+- **Penumbra.** "All swaps in each block are executed in a single batch." Current inputs are public. Sealed-bid
+  batches are listed as a future upgrade ([protocol spec](https://protocol.penumbra.zone/main/dex/swap.html)).
+- **Uniswap Continuous Clearing Auction (EVM, Nov 2025).** A token *sale* that clears once per block at a single
+  price, then seeds a Uniswap v4 pool ([blog](https://blog.uniswap.org/continuous-clearing-auctions)). It sells a
+  fixed supply schedule, not a two-sided curve, and trading after the sale is continuous.
+- **Sorella Angstrom (Ethereum, Uniswap v4 hook).** Settles each block's protected-pool orders at a uniform clearing
+  price via a staked off-chain node network. *(Secondary sources only. Its docs site did not resolve.)*
+- **Meteora Alpha Vault (Solana).** Users deposit before launch. The vault buys during a protected pre-activation
+  window, then public trading is continuous
+  ([docs](https://docs.meteora.ag/helper-products/alpha-vault/what-is-alpha-vault)). Batching covers **launch only**.
+- **Metaplex Genesis Uniform Price Auction (Solana).** One auction window and one clearing price, then allocation
+  ([docs](https://www.metaplex.com/docs/smart-contracts/genesis/uniform-price-auction)). Also **launch only**.
+- **Kinetic SUPA (Solana).** The closest relative. A constant-product AMM that clears all trades in each slot at one
+  price. Its whitepaper (Oct 23, 2025) derives the same quadratic Globber uses (section 6). The first transaction
+  after a slot commits the batch, and permissionless cranks settle orders in chunks
+  ([docs](https://docs.kinetic.xyz/liquidity/supa-amm), whitepaper at kinetic.xyz/supa/whitepaper.pdf). It is a
+  **general AMM pool** (SOL/USDC, SOL/USD1), not a launchpad. Its docs list those pools under "What's Next", so I
+  could not confirm it is live.
+
+### 1.4 Does any Solana launchpad already batch every trade? (honest answer)
+
+I found **none**. Searches covered pump.fun, Raydium LaunchLab, Meteora DBC and Alpha Vault, Metaplex Genesis,
+Heaven, Jupiter Studio, Orca Wavebreak, Steady, Kinetic and general "batch auction launchpad" queries.
+
+- Existing Solana anti-sniper tools are decaying sniper taxes (Heaven, Jupiter Studio), CAPTCHAs (Orca Wavebreak), or
+  launch-only batching (Alpha Vault, Genesis).
+- Per-slot uniform-price clearing on Solana exists (SUPA), but for ordinary AMM pools, not a launch curve.
+
+Globber's combination is novel as far as I can find: glob-by-glob uniform clearing on a bonding curve for the
+**entire** curve phase, with random-length globs and lazy settlement with no crank. Search is never exhaustive, and
+a private or very new project could exist.
+
+### 1.5 Comparison: Steady (steadypad.fun), the inspiration
+
+Steady ([how it works](https://steadypad.fun/how-it-works)) runs on Raydium LaunchLab with an almost flat curve. The
+last curve price is at most 1.01× the first ("Until bonding, nobody gets in cheaper"). Creators choose a 25, 50 or
+140 SOL target, may reserve up to 20% supply (locked, unlocking 30 days after bonding over 90 days), and the token
+moves to a locked Raydium pool at bonding. Its 2% trade fee mostly buys back and burns tokens.
+
+| | pump.fun | Steady | Globber |
+|---|---|---|---|
+| Curve, first-to-last price | ~14.7× | ≤1.01× | gentle, launch parameter (default 3×) |
+| Does order position matter? | a lot | barely, because the price barely moves | **no**, by construction |
+| Does the price respond to demand? | yes, steeply | almost not | yes, one step per glob |
+| Pool depth at graduation (share of supply) | ~21% | ~50% | ~37% at 3× |
+| Fee use | protocol + creator | buyback & burn | one flat fee to ops. No buybacks, no creator volume fee |
+
+Steady removes the speed advantage by making the curve flat, which also removes price discovery. A coin with real
+demand sells out at nearly the same price as one with none. Globber keeps a rising curve and removes the speed
+advantage by batching instead. Steady's pool-depth figure (~50% at 1.01×) matches Globber's general formula in
+section 6.8, which is a useful cross-check.
+
+### 1.6 Why not batch only the launch?
+
+If only the launch is batched, the race moves to the first slot after it. The first seller gets the best exit and the
+first buyer the lowest price. Alpha Vault and Genesis have this property. Globber batches every trade until
+graduation. After graduation, trading on the AMM is continuous and outside Globber's control (threat T3).
+
+---
+
+## 2. Lifecycle at a glance
+
+```
+create_launch ──► opening glob ──► glob, glob, glob ... ──► graduation glob ──► graduate ──► AMM pool (continuous, locked LP)
+                  (longer, so everyone       │                (partial fill +       (permissionless)
+                   can see the launch)       │                 refunds)
+                                             └─ each glob: collect orders ▸ random close ▸ one price ▸ users claim
+```
+
+1. **Create.** The creator creates the token and the launch. They get no buy in the same transaction. If they want
+   supply, they place an order in the opening glob like anyone else, or take an optional, publicly visible, vested
+   allocation.
+2. **Place order.** Buy = deposit quote into escrow. Sell = deposit tokens into escrow. Nothing fills yet.
+3. **Close.** A glob closes at a slot nobody can know in advance (section 7).
+4. **Settle.** The first instruction that touches the launch after the close computes the glob's single clearing
+   price. A permissionless `settle_glob` exists so nobody ever waits on someone else trading.
+5. **Claim.** Each user claims their own tokens or quote, plus any refund. This is constant work per order.
+6. **Graduate.** When real quote raised reaches the target, the crossing glob is partially filled, the reserves move
+   into an AMM pool, and the LP tokens are burned (section 8).
+
+---
+
+## 3. Parameters
+
+### 3.1 Global config (one account, admin-controlled)
+
+| Field | Meaning | Proposed default |
+|---|---|---|
+| `admin` | can change config for **future** launches only | David's key (later a multisig) |
+| `ops_account` | receives the flat fee | Ooze Labs ops wallet |
+| `fee_bps` | flat fee, both sides | 50 (0.5%) |
+| `allowed_quote_mints` | quote assets a launch may use | [wSOL] |
+| `min/max_price_multiple_bps` | bounds on curve slope M | 15000–60000 (1.5×–6×) |
+| `glob_min_slots / glob_max_slots` | glob length bounds | 2 / 6 |
+| `close_prob_q` (u64 threshold) | per-slot close probability once past min | 2^63 (q = 1/2) |
+| `opening_glob_slots` | minimum length of a launch's first glob | 25 (~10 s) |
+| `min_order_quote / min_order_base` | dust floor | 0.001 SOL / equivalent |
+| `max_creator_alloc_bps` | cap on creator allocation | 1000 (10%) |
+
+The program copies every relevant value into the `Launch` at creation. Changing the config never changes an
+existing launch.
+
+### 3.2 Launch parameters (creator's choice, within bounds)
+
+| Field | Meaning |
+|---|---|
+| `quote_mint` | must be in `allowed_quote_mints` (SOL as wSOL in v1) |
+| `total_supply` N | default 1,000,000,000 × 10^6 base units |
+| `graduation_target` G | real quote to raise, e.g. 85 SOL |
+| `price_multiple` M | last curve price ÷ first curve price |
+| `creator_alloc_bps` c | 0 to the cap, vested |
+| `vest_cliff_slots`, `vest_duration_slots` | measured **from graduation** |
+| name, symbol, uri | metadata |
+
+### 3.3 Derived curve parameters
+
+The curve is constant product with virtual reserves: `Q · T = k`. Q is virtual quote and T is virtual base. Price is
+Q/T. Real quote raised R = Q − Q0. Graduation happens when Q reaches C = Q0 + G.
+
+Along a constant-product curve, T = k/Q, so price = Q²/k. The price ratio between start and graduation is
+M = ((Q0+G)/Q0)². That gives
+
+```
+Q0        = G / (√M − 1)
+T_end     = T0 / √M                         (virtual base left at graduation)
+sold      = T0 − T_end = T0 (1 − 1/√M)      (tokens bought from curve, net)
+pool_base = G · T_end / C = T0 (1 − 1/√M)/√M (tokens paired with G in the AMM at the same price)
+sold + pool_base = T0 (1 − 1/M)  ⇒  T0 = N(1 − c) / (1 − 1/M)
+```
+
+Example, N = 1B tokens, c = 0, G = 85 SOL, M = 3:
+
+| Quantity | Value |
+|---|---|
+| Q0 (virtual quote) | 116.11 SOL |
+| T0 (virtual base) | 1.5B |
+| Sold on curve | 634.0M (63.4%) |
+| Paired in AMM pool | 366.0M (36.6%) |
+| Start price | 77.4 SOL per billion |
+| Graduation price | 232.2 SOL per billion (3×) |
+
+pump.fun's 30 SOL virtual / ~85 SOL raised gives M = (115/30)² ≈ 14.7, which matches Steady's "up to 14.7×" figure.
+The real token amounts minted into each vault are given in section 8.3 so rounding can never short a vault.
+
+---
+
+## 4. Accounts
+
+All PDAs are derived from the `globber` program ID. Sizes and rent are estimates at current default rent
+(about 6,960 lamports per byte including 128 bytes of overhead). They will be confirmed on localnet.
+
+### 4.1 `GlobalConfig` — seeds `["config"]`
+Section 3.1 fields. About 400 bytes.
+
+### 4.2 `Launch` — seeds `["launch", mint]`
+| Field | Notes |
+|---|---|
+| mint, quote_mint, creator | |
+| params snapshot | fee_bps, glob bounds, q, opening slots, G, M, Q0, T0, C, min orders |
+| `virtual_quote` Q, `virtual_base` T | current curve state (u64) |
+| `status` | `Curve`, `Graduating`, `Graduated` |
+| `current_glob_id`, `current_glob_open_slot` | |
+| `last_settled_glob_id` | |
+| `created_slot`, `graduated_slot` | |
+| `fees_accrued` | quote owed to ops, swept by `sweep_fees` |
+| `creator_alloc`, `creator_claimed` | vesting state |
+| vault addresses, bumps | |
+
+About 350 bytes, roughly 0.0033 SOL rent, paid by the creator.
+
+### 4.3 `Glob` — seeds `["glob", launch, glob_id_le]`
+| Field | Notes |
+|---|---|
+| `glob_id`, `open_slot`, `close_slot` | `close_slot` is recorded at settle (0 = closed by max length, exact slot not needed) |
+| `total_buy_quote` B, `total_sell_base` S | u64, checked adds |
+| `buy_fee_total` | fees escrowed with buys |
+| `order_count`, `unclaimed_count` | |
+| `settled`, `capped` | `capped` = this glob crossed the graduation target |
+| `price_num` Pn, `price_den` Pd | u128. The clearing price is Pn/Pd quote per base unit |
+| `effective_buy` B_e | equals B unless capped |
+| `opener` | payer of this account's rent, refunded when it closes |
+
+About 200 bytes, roughly 0.0023 SOL rent.
+
+**Change from the handoff's suggested ring buffer, with justification.** A fixed ring of recent globs must either
+overwrite globs that still have unclaimed orders, which strands those claims, or stop the launch until stragglers
+claim, which lets one user freeze trading by never claiming. Instead each glob is its own PDA. The first order in a
+glob pays its rent. The last claim closes it and refunds the opener. Storage stays bounded by live, unclaimed globs,
+and nobody can freeze trading.
+
+### 4.4 `Order` — seeds `["order", launch, glob_id_le, owner]`
+| Field | Notes |
+|---|---|
+| owner, glob_id, side (Buy/Sell) | One order per user per glob. Top-ups on the same side add to it. The opposite side in the same glob is rejected because it is pointless at one price. |
+| `amount` | quote for buys (net of fee), base for sells |
+| `fee_paid` | buys only |
+
+About 100 bytes, roughly 0.0016 SOL rent, paid by the user and **refunded at claim** when the account closes.
+
+### 4.5 Vaults (token accounts owned by the launch PDA)
+- `quote_vault`: curve real reserves plus buy escrow plus seller claims owed.
+- `base_vault`: curve-sale tokens plus sell escrow plus buyer claims owed.
+- `pool_reserve_vault`: tokens reserved for the AMM pool. Untouchable until `graduate`.
+- `vesting_vault`: creator allocation. Untouchable until graduation.
+- `fee_vault`: quote owed to ops.
+
+Keeping pool and vesting tokens in separate vaults is what makes the solvency proof in section 6.6 work.
+
+---
+
+## 5. Instructions
+
+Every instruction that takes a `Launch` first runs **`advance()`**:
+
+```
+advance(launch, now_slot):
+    if current glob exists and is closed at now_slot (section 7) and not settled:
+        settle it (section 6), possibly setting status = Graduating
+```
+
+This is the lazy settlement. Whoever touches the launch first after a close pays the small, constant settlement cost.
+
+| Instruction | Who | What |
+|---|---|---|
+| `initialize_config` / `update_config` | admin | set global config. Affects future launches only |
+| `create_launch(params)` | anyone (the creator) | Validates params against config and derives Q0, T0 and vault amounts. Creates the mint with **mint authority revoked after minting N** and no freeze authority. Writes metadata. Funds the vaults. Sets the opening glob to start at the creation slot with length ≥ `opening_glob_slots`. **Does not accept an order.** |
+| `place_order(glob_id, side, amount)` | anyone | `advance()`. Rejects if status ≠ Curve. Rejects if `glob_id` ≠ the current open glob (stale tag means "retry", decision D11). Opens a new glob if the previous one closed. Escrows the funds: for buys, amount + fee, with the fee recorded. Adds to the glob totals and creates or tops up the `Order`. Enforces the minimum order size. |
+| `settle_glob(glob_id)` | anyone | `advance()` only. Lets a claimant settle without trading. |
+| `claim(glob_id)` | order owner, or anyone on the owner's behalf | `advance()`. Requires the glob settled. Pays the fill and refund (section 6.5) to the owner's token accounts, closes the `Order` (rent to owner), and decrements `unclaimed_count`. If zero, closes the `Glob` (rent to opener). |
+| `graduate` | anyone | Requires status = Graduating. Creates the AMM pool by CPI with the real quote (minus pool-creation costs) and the computed pool base. Burns LP tokens. Burns any unneeded pool-reserve tokens. Sets status = Graduated. Outstanding claims keep working. |
+| `claim_vested` | creator | Linear vesting from `graduated_slot` + cliff. Fails before graduation. |
+| `sweep_fees` | anyone | Moves `fees_accrued` to `ops_account`. |
+
+**No `cancel_order`** (recommended, decision D3). A cancel while the glob is open is a free option. Place early, watch
+the totals, cancel if they look bad. That is exactly the last-look game Globber exists to remove.
+
+---
+
+## 6. Clearing math
+
+### 6.1 Notation
+- Q, T > 0: virtual quote and base reserves before the glob. k = Q·T.
+- B ≥ 0: total quote from buyers (net of fee). S ≥ 0: total base from sellers. Not both zero.
+- p > 0: clearing price, quote per base unit.
+- Uniform fills: every buyer gets (their quote)/p base. Every seller gets (their base)·p quote.
+
+### 6.2 The requirement and the quadratic
+In aggregate, buyers receive B/p base and sellers receive S·p quote. The curve supplies only the difference. It takes
+in B − S·p quote and S − B/p base (either can be negative, meaning the curve pays out). It must stay on its invariant:
+
+```
+(Q + B − S·p)(T + S − B/p) = Q·T                                    (1)
+```
+
+Multiplying by p and expanding gives
+
+```
+S(T+S)·p² − (T·B + S·Q + 2·S·B)·p + B(Q+B) = 0                     (2)
+```
+
+with roots **p = B/S** and **p = (Q+B)/(T+S)**. Check: the product of the roots is B(Q+B)/(S(T+S)) = c/a, and the
+sum is B/S + (Q+B)/(T+S) = (B(T+S) + S(Q+B))/(S(T+S)) = −b/a. This matches the SUPA whitepaper's result with
+X = base, Y = quote.
+
+### 6.3 Which root, and uniqueness (the theorem)
+
+**Definition.** The clearing price is
+
+```
+p* = (Q + B) / (T + S)
+```
+
+**Theorem 1 (existence and uniqueness).** p* is the unique price at which (a) all fills are uniform and (b) the curve's
+own net trade is an ordinary constant-product swap at that same average price.
+
+*Proof.*
+
+- Buy-dominant: the curve pays out ΔT > 0 base and receives ΔQ quote. A constant-product swap paying out ΔT costs
+  ΔQ = Q·ΔT/(T − ΔT), so the curve's average price is Q/(T − ΔT). Uniformity requires ΔT = B/p − S. Setting
+  p = Q/(T − ΔT) gives p(T − B/p + S) = Q, so **p(T + S) = Q + B**.
+- Sell-dominant: the curve takes in ΔT' = S − B/p base and its average price is Q/(T + ΔT'). This gives
+  p(T + S − B/p) = Q, the **same linear equation**.
+- The equation is linear in p with positive coefficient T + S, so its solution is unique, and it is positive because
+  Q + B > 0.
+
+Existence: p* always exists. Substituting it into (1):
+
+```
+Q + B − S·p* = (Q+B)·T/(T+S)    and    T + S − B/p* = (T+S)·Q/(Q+B)
+```
+
+Their product is Q·T. ∎
+
+**Why the other root (B/S) is rejected.** At p = B/S buyers get exactly S and sellers get exactly B. This is pure
+barter and the curve does not move. It ignores the curve: one sell of a single base unit against 10 SOL of buys would
+"clear" at 10 SOL per unit. That would let a tiny counter-order set any price. It is undefined when S = 0. It agrees
+with p* only when B/Q = S/T, the genuinely balanced case, where both roots equal Q/T. So "balanced" means balanced
+**at the curve's price**.
+
+### 6.4 Properties (each is a unit or property test in deliverable 2)
+
+- **P1 Direction.** The glob is buy-dominant iff B·T > S·Q, sell-dominant iff B·T < S·Q, and balanced iff equal.
+  (Expand B/p* > S.)
+- **P2 Reduces to the normal curve.** With S = 0, buyers get B·T/(Q+B), exactly a standard constant-product buy. With
+  B = 0, sellers get S·Q/(T+S), exactly a standard sell. A lone order on Globber pays what it would pay on pump.fun's
+  math.
+- **P3 Post-state.** Q' = (Q+B)·T/(T+S) and T' = (T+S)·Q/(Q+B). Q'·T' = Q·T.
+- **P4 Fair midpoint.** p*² = (Q/T)·(Q'/T'). The clearing price is the geometric mean of the curve price before and
+  after the glob, so it always lies between them.
+- **P5 Matched flow is free.** If B/Q = S/T the curve does not move at all.
+- **P6 Netting helps both sides.** p* ≤ (Q+B)/T, so buyers do at least as well as if the buy side traded alone.
+  p* ≥ Q/(T+S), so sellers do at least as well as if the sell side traded alone.
+- **P7 Order independence.** p*, Q' and T' depend only on Q, T and the sums B and S. Integer addition is commutative
+  and exact (checked u64), so any permutation of a glob's orders gives bit-identical totals. Each order's fill
+  (section 6.5) depends only on its own amount and the glob's stored constants. **Therefore any permutation of
+  placement order, and any order of claiming, gives identical fills.** Deliverable 2 tests this by shuffling orders
+  and claim sequences and comparing every output exactly. A Python model of these integer rules passed this on
+  20,000 random globs while preparing this spec.
+- **P8 Splitting gains nothing.** For per-order floors, ⌊a·x⌋ + ⌊b·x⌋ ≤ ⌊(a+b)·x⌋. Splitting an order across wallets
+  can only lose up to one base unit per piece. Uniform price plus pro-rata fills makes sybils pointless.
+
+### 6.5 Integer arithmetic (all rounding favors the pool)
+
+All amounts are u64 base units. Intermediates are u128. The one capped-glob product that can exceed u128 uses a
+256-bit multiply-divide (decision D15).
+
+```
+Pn = Q + B                      Pd = T + S                       (u128, stored in Glob)
+TB = ⌊B · Pd / Pn⌋              tokens owed to all buyers
+QS = ⌊S · Pn / Pd⌋              quote owed to all sellers
+Q' = Q + B − QS                 T' = T + S − TB                  (new curve state)
+
+buyer i:   tokens_i = ⌊b_i · Pd / Pn⌋
+seller j:  gross_j  = ⌊s_j · Pn / Pd⌋ ;  fee_j = ⌈gross_j · fee_bps / 10000⌉ ;  quote_j = gross_j − fee_j
+```
+
+**Lemma 1 (curve never loses value).** Q'·T' ≥ Q·T.
+*Proof.* QS ≤ S·Pn/Pd and TB ≤ B·Pd/Pn, so Q' and T' are each ≥ their exact values (both positive). By P3 the
+product of the exact values is Q·T. ∎
+
+**Lemma 2 (claims never exceed what the glob owes).** Σ tokens_i ≤ TB and Σ gross_j ≤ QS.
+*Proof.* Σ⌊x_i⌋ ≤ ⌊Σ x_i⌋. ∎
+
+Rounding leftovers (dust) are at most one unit per order. They stay in the vault as surplus. They are never paid to
+anyone, so they cannot create value.
+
+### 6.6 Conservation and solvency
+
+Fees aside, settlement moves value only between the glob's escrow and the curve's accounting:
+
+- **Quote.** Before settle, the vault holds real reserves R = Q − Q0 plus B escrowed. After settle the liabilities
+  are R' = Q' − Q0 plus the seller claims Σ gross_j. That is at most (Q − Q0) + B − QS + QS = R + B. Assets ≥
+  liabilities, with equality up to dust. Buyer fees sit in `fee_vault` and are never mixed in.
+- **Base.** Symmetric, using TB.
+
+**Lemma 3 (the curve never owes quote it doesn't hold).** At every point R = Q − Q0 ≥ 0.
+
+*Proof.* Before graduation, every base unit that can be sold into the curve was previously paid out by the curve.
+The pool reserve and creator vesting are locked in separate vaults until graduation. So S ≤ T0 − T, which gives
+T' ≤ T + S ≤ T0. By Lemma 1, Q'·T' ≥ Q0·T0, so Q' ≥ Q0·T0/T' ≥ Q0. ∎
+
+This is why **creator vesting must not unlock before graduation**. It is required for correctness, not just a
+preference. If unlocked creator tokens could be sold into the curve, they could drain buyers' SOL.
+
+**Base vault sufficiency.** Total base ever paid out by the curve is T0 − T'. Since Q' ≤ C (section 6.7) and
+Q'T' ≥ k0, T' ≥ k0/C. The curve-sale vault is funded with T0 − ⌊k0/C⌋, which covers it.
+
+### 6.7 The graduation-crossing glob (partial fill and refunds)
+
+Let C = Q0 + G be the virtual quote at the target. Settle first computes the uncapped result. If Q'_int < C it is a
+normal glob. Otherwise the glob is **capped**:
+
+- Sells always fill in full. A crossing glob is necessarily buy-dominant.
+- Buys fill pro-rata up to the effective amount B_e that lands the curve exactly on the target. From P3,
+  Q'(x) = (Q + x)·T/(T + S). Setting Q'(B_e) = C gives
+
+  ```
+  B_e* = C·(T + S)/T − Q          (closed form, linear)
+  ```
+
+  Integer rule: B_e = the largest integer ≤ B with Q'_int(B_e) ≤ C. Q'_int(x) is non-decreasing in x, since each +1
+  of x raises Q + x by 1 and QS by at most 1, because S < Pd. It is also within 1 of the exact value. So B_e is found
+  by checking at most 2 candidates around ⌊B_e*⌋. That is constant compute.
+- Clearing uses Pn = Q + B_e and Pd = T + S.
+- Buyer i: `tokens_i = ⌊b_i · B_e · Pd / (B · Pn)⌋` (256-bit intermediate) and `refund_i = ⌊b_i · (B − B_e) / B⌋`.
+  The fee refund is `⌊fee_i · (B − B_e) / B⌋`, so no fee is kept on the part that didn't fill.
+- Every payout is the floor of its exact share. The sums stay within the glob totals by the same argument as
+  Lemma 2.
+- A capped glob sets status = **Graduating**. Graduation is triggered by "this glob was capped", not by comparing
+  Q' to C, which removes any off-by-one-lamport ambiguity.
+
+Every order in the crossing glob still gets the same price and the same fill fraction. Nobody gets the last cheap
+tokens for being first.
+
+### 6.8 Pool depth at graduation
+The pool's share of the market supply (excluding the creator allocation) is
+(1 − 1/√M)/(√M(1 − 1/M)) = **1/(√M + 1)**. That gives 50% at 1.01× (Steady's figure), 37% at 3× and 21% at 14.7×
+(pump.fun). Gentler curves give deeper pools.
+
+### 6.9 Fees
+One flat `fee_bps` on both sides, charged in quote:
+- **Buyers** pay the fee on top of their order at placement (`fee_i = ⌈b_i · fee_bps / 10000⌉`). It is held in
+  `fee_vault` and refunded pro-rata only in a capped glob.
+- **Sellers** pay it on their gross proceeds at claim.
+
+Both are per-order formulas over glob constants, so P7 still holds. There are no creator fees on volume, no buybacks,
+no platform token, and no priority lane. Nothing anyone can pay changes their fill.
+
+### 6.10 Bounds (no overflow)
+Required at creation: N ≤ 10^18, T0 ≤ 2^62, Q0 + G ≤ 2^56 (about 72M SOL). With those bounds, every product in 6.5
+fits in u128. The capped-glob buyer formula uses 256-bit intermediates. All arithmetic is checked, and an overflow
+aborts the transaction instead of wrapping.
+
+---
+
+## 7. Randomness: when does a glob close?
+
+### 7.1 Rule (v1, as agreed)
+Glob g opens at slot o, the slot of its first order. For the opening glob, o is the creation slot, and min length is
+`opening_glob_slots`. It closes at slot c, defined as:
+
+```
+c = the first slot ≥ o + min − 1 that was not skipped and whose hash h satisfies
+    u64_le(sha256(h ‖ launch_pubkey ‖ glob_id)[0..8]) < q_threshold
+otherwise c = o + max − 1   (forced close, needs no hash)
+```
+
+Glob g contains every order placed in slots o..c.
+
+An instruction running in slot s decides "is the current glob closed?":
+- If s > o + max − 1: yes. No hashes are needed.
+- Otherwise, read the `SlotHashes` sysvar entries for slots o+min−1 … s−1 and apply the rule.
+
+During slot s, `SlotHashes` already contains the hash of slot s−1. Hashes stay available for the last 512 slots, and
+a glob is at most `max` slots long, so the lookup never needs an expired entry.
+
+The exact close slot only matters for one question: "was the glob already closed when this order arrived?" That is
+always answered with fresh data at placement time. Slots skipped by their leader have no hash and never close a glob.
+
+Mixing in the launch pubkey and glob_id means different launches close at different slots. One grind cannot move
+every launch at once.
+
+**Reading SlotHashes on-chain.** `Sysvar::get` is unsupported for SlotHashes because it is too large. The program
+must use `PodSlotHashes::fetch()` (the `sol_get_sysvar` syscall) or a partial `get_sysvar` read of the newest
+entries ([solana-sysvar docs](https://docs.rs/solana-sysvar/2.3.0/src/solana_sysvar/slot_hashes.rs.html)). The
+exact API depends on the crate version and will be confirmed in deliverable 3.
+
+**Expected length** with min 2, max 6, q = 1/2: about 2.9 slots, roughly 1.2 s. The chance of a forced close at max is
+1/16.
+
+### 7.2 Interface
+```rust
+trait CloseOracle {
+    /// Some(true) = closed before `now`, Some(false) = still open, None = cannot decide yet (VRF pending).
+    fn is_closed(glob: &GlobHeader, now_slot: u64, ctx: &OracleAccounts) -> Result<Option<bool>>;
+}
+```
+v1 implements it with SlotHashes. A VRF implementation plugs in behind the same call.
+
+### 7.3 Known weakness, stated plainly
+The slot hash is the leader's **bank hash**, which depends on the transactions the leader chose to include. The
+leader of a candidate closing slot can try a couple of variants of their block, for example including or excluding
+one transaction, and pick one. With q = 1/2 that is about two tries. So **the leader of that slot effectively chooses
+whether the glob closes there.**
+
+Solana leaders currently produce 4 consecutive slots, so one leader often controls most of a glob. That leader sees
+every order in the glob, can add their own, and can choose when it closes. Anyone who buys the leader's cooperation
+(block engines, bundlers) gets the same powers.
+
+Slot-hash randomness stops ordinary searchers and bots from knowing the close. It does **not** stop a motivated
+leader. What the leader can extract is limited by uniform pricing (T1), but it is not zero.
+
+### 7.4 VRF upgrade path
+- **Switchboard announced its shutdown in September 2026** (support ended Sept 25, 2026, per multiple news reports).
+  It is no longer an option.
+- **ORAO VRF** remains. Its fee is set on-chain and its latency is not documented. Both need checking before relying
+  on it.
+
+A VRF result arrives after the request, so "is this glob closed?" can't be answered when an order is placed. Using a
+VRF therefore needs a different accounting shape: orders accumulate in **per-slot buckets**, and glob boundaries are
+fixed afterwards when the randomness lands. This is decision D2. It also needs a fallback so launches don't freeze if
+the oracle stops: force a close at max length and settle with the slot-hash rule.
+
+---
+
+## 8. Graduation
+
+### 8.1 Venue recommendation: **Raydium CPMM, LP tokens burned**
+
+| | Raydium CPMM | PumpSwap |
+|---|---|---|
+| Program (mainnet) | `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | `pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA` |
+| Devnet | separate ID `DRaycpLY18LhpbydsBWbVJtxpNv9oXPgjRSfpF2bWpYb` | same ID |
+| Permissionless pool creation | yes (`initialize`) | yes (`create_pool`) |
+| Source code | public (`raydium-io/raydium-cp-swap`) | IDL and docs only |
+| Create cost | 0.15 SOL create fee (config 0) plus rent | rent only (per docs) |
+| Trade fee | 0.25% (config 0). 84% to LPs | 0.20% LP + 0.05% protocol (non-pump.fun pools) |
+| Creator fee | opt-in, off by default | `coin_creator` empty for non-pump.fun pools, so no creator fee |
+| Locking | burn LP, or Burn & Earn (permanent lock that keeps a fee-claim NFT) | burn LP |
+| Any-quote support | yes. Token-2022 with an extension allow-list | yes, including custom quote pairs |
+| Track record for launchpads | LaunchLab, Steady and Metaplex Genesis graduate here | pump.fun's canonical venue. Ours would be non-canonical |
+| Admin risk | config admin can disable pool creation | global admin can disable create/buy/sell and change fees. The docs folder shows several **mandatory breaking account changes** |
+
+**Why Raydium:**
+- Open source, so we can read exactly what our CPI does and test against the real dumped program on localnet.
+- A separate devnet deployment.
+- The standard graduation target for non-pump.fun launchpads, with good aggregator coverage.
+
+PumpSwap's history of breaking account changes on buy/sell and its closed source are the main risks. A breaking
+change to `create_pool` would brick `graduate` until we ship an upgrade.
+
+**Why burn the LP tokens instead of Burn & Earn:** Burn & Earn locks the LP permanently but mints a Fee Key NFT whose
+holder collects the pool's LP fees forever. Whoever holds that NFT would earn a fee on every trade. That is a volume
+fee for the creator or for Ooze Labs, which the design rules out. Burning the LP tokens outright leaves the fees in
+the pool, deepening it for everyone. Burn & Earn is also closed source. (Decision D5 if David wants the fee stream.)
+
+*Sources: docs.raydium.io (program addresses, CPMM instructions, fees, Burn & Earn pages, dated 2026-09-09), the
+raydium-cp-swap repo, and `~/pump-public-docs` (PumpSwap README and fee READMEs). Verify the create fee and program
+IDs on-chain before devnet.*
+
+### 8.2 `graduate` steps
+1. Require status = Graduating. The capped glob is settled.
+2. quote_in = R − pool_creation_costs (the 0.15 SOL fee plus rent, paid from the raise, as pump.fun and LaunchLab do).
+3. base_in = ⌊quote_in · T' / Q'⌋, so the pool opens at the curve's final spot price (not at p*).
+4. CPI `initialize` with the two mints sorted by pubkey bytes, as CPMM requires, and `open_time` = now.
+5. Burn all LP tokens received. Burn any leftover `pool_reserve_vault` tokens. Do the same for any leftover curve-sale
+   tokens beyond outstanding claims.
+6. status = Graduated. Record `graduated_slot` (vesting clock starts).
+7. Claims from earlier globs and the capped glob still work. Users can claim any time afterwards.
+
+### 8.3 Vault funding at creation
+- `base_vault` = T0 − ⌊k0/C⌋.
+- `pool_reserve_vault` = ⌈G · ⌈k0/C⌉ / C⌉ + small margin. This is the most the pool could need. The rest is burned.
+- `vesting_vault` = c·N.
+
+N is fixed. The tiny margin comes out of the pool reserve and is burned at graduation, so the final circulating
+supply is slightly under N. That is stated publicly.
+
+---
+
+## 9. Quote asset: SOL now, FairSOL later
+
+The quote mint is a launch parameter checked against `allowed_quote_mints`. All quote handling goes through the
+token interface. SOL is simply the wSOL mint: the client wraps SOL into a wSOL account in the same transaction, and
+unwraps after claiming. Raydium needs SPL vaults anyway.
+
+What changes for an LST quote such as FairSOL:
+- **No new code path.** It is just another mint. Decimals come from the mint, and Q0 and G are in quote base units.
+- **Token-2022 extensions.** A quote mint with a transfer fee, transfer hook or similar would break exact
+  conservation, because the vault receives less than the order amount. The allow-list only admits mints without
+  such extensions, and the program re-checks at creation.
+- **Units drift.** An LST appreciates against SOL as staking rewards accrue. "85 FairSOL" is slightly more SOL every
+  epoch. The UI should show both.
+- **Peg risk.** If FairSOL depegs, every curve priced in it reprices in SOL terms. Graduated pools inherit the risk.
+  Holders of FairSOL-quoted coins carry it on top of the coin's own risk. Display it.
+- **Liquidity after graduation.** A COIN/FairSOL pool is only as tradeable as FairSOL/SOL is liquid. Most aggregators
+  route through SOL or USDC.
+- **Admin trust.** Adding a quote mint is an admin action, so the admin key controls which assets launches can use.
+
+---
+
+## 10. Creator rules
+- `create_launch` creates the mint, metadata and launch. It cannot place an order.
+- The **opening glob** is at least `opening_glob_slots` long (default 25 slots, about 10 s), so the creator's own
+  order in the same block has no edge. The launch is publicly visible and everyone can join the first glob at the same
+  price.
+- Optional creator allocation of up to `max_creator_alloc_bps`. It sits in `vesting_vault`, shown publicly, and is
+  **locked until graduation** (required by Lemma 3). It then vests linearly after the cliff.
+- No creator fee on volume.
+
+---
+
+## 11. Threats
+
+| # | Threat | What happens | Mitigation and status |
+|---|---|---|---|
+| **T1** | **Last-look / tailgating** | Order amounts are visible on-chain as they land, so the glob totals are public while it is open. A late arrival can see a large buy and join the same glob. They get the same price as the whale (pushing it up for everyone, whale included), then sell in the next glob near the higher post-glob price. Example on the section 1.2 curve: whale buys 10 SOL. A tailgater adding 10 SOL raises everyone's price from 0.110 to 0.120 and sells next glob for 10.91 SOL (+9.1% before fees). A classic sandwich on a normal curve makes the attacker +18%, so globs roughly halve this, but don't remove it. | Random close: a late joiner risks missing the glob. No cancels. Fee on both legs. **The real fix is sealed orders** (commit-reveal), which costs a second transaction per user and needs a penalty for not revealing. Decision D1. |
+| **T2** | **Slot-hash grinding / leader control** | See 7.3. The leader of the closing slot can pick the close and sees all glob orders. With 4-slot leader windows, that is often one entity for the whole glob. | Documented. Per-launch hash mixing. VRF path (7.4, decision D2). The leader still can't get a better price than other glob members, only information and timing. |
+| **T3** | **Graduation dump** | After graduation, trading is continuous. The first sellers on the AMM get the best exit, the same race Globber removes from the curve. Buyers in the crossing glob paid p*, below the pool's opening price, so they have an immediate incentive to sell. | Pool opens at the curve's final spot (no arbitrage gap). Deep pool from a gentle curve (37% of supply at 3×). The race itself is outside Globber's control. State it publicly. Option: a short `open_time` delay. That doesn't remove the race but lets everyone see the pool first (decision D8). |
+| **T4** | **Whale concentration** | One buyer can take a large share of the supply. Per-wallet caps don't work because sybils beat them. | Public display: top holders, each glob's largest order share, and any creator allocation. Uniform pricing means a whale pays the same price their buying causes for everyone, with no first-in discount. |
+| **T5** | **Settlement griefing** | Someone refuses to settle, or spams to delay settlement. | Settlement is lazy, permissionless and constant-cost. Closing needs no crank. Forced close at max length needs no randomness. `claim` itself settles. Spamming `place_order` costs fees, rent and the minimum order size. |
+| **T6** | **Rent / account bloat** | One `Order` per user per glob, plus one `Glob` per glob. | Users pay their own `Order` rent and get it back at claim. The glob opener pays `Glob` rent and gets it back when the last order claims. Unclaimed orders keep only their owner's rent locked. Minimum order size stops dust orders. |
+| T7 | Throughput | Every `place_order` write-locks the launch and its current glob. Solana limits compute per writable account per block, so one launch can take a few hundred orders per slot. | Same limit pump.fun has with its curve account. Keep `place_order` small. Measure compute in deliverable 3. |
+| T8 | Creator edge at launch | Creator sees the mint first. | Opening glob length (section 10). No create-and-buy. |
+| T9 | Admin / upgrade key | The program upgrade authority could change anything, including escrow handling. | Config admin can't touch funds or existing launches. Upgrade authority: multisig before mainnet, and consider freezing after an audit (decision D13). |
+| T10 | Rounding / overflow | Bugs here create or destroy value. | Floor every payout and round the curve in its own favor (Lemmas 1–2). Checked math. Bounds in 6.10. Property tests in deliverable 2. |
+| T11 | No price limit | Market orders only, so a user can't cap the price they pay if a whale joins their glob. | The live indicative price is shown. A whale also pays the price they cause. A limit order makes eligibility depend on the price, which depends on eligibility, so it can't be solved in one pass. Deferred (decision D4). |
+| T12 | Wash volume | Buying and selling in the same glob nets out. | Opposite sides from the same wallet in one glob are rejected. Other wallets can still do it, paying the fee. It is cosmetic only. |
+| T13 | **Regulatory** | Launchpads that take public deposits draw regulatory attention in several jurisdictions. | Noted, not assessed. This spec offers no legal conclusions. Get advice before mainnet. |
+
+---
+
+## 12. Open decisions for David
+
+These need a yes or no (or a number) before the related code. My recommendation comes first.
+
+- **D1 — Tailgating (T1).** Accept it for v1 with random close and no cancels, or design sealed commit-reveal orders
+  now? *Recommend: accept for v1, document it, and prototype commit-reveal later.*
+- **D2 — Randomness shape.** Keep the agreed v1 rule (close decided by that slot's own hash), or switch now to
+  per-slot buckets so a VRF or a "later leader decides" rule can plug in? Switchboard is gone, so ORAO is the only
+  VRF from the handoff list. *Recommend: keep v1 as agreed. Buckets are a larger rewrite later, so if VRF is likely,
+  say so now.*
+- **D3 — Cancels.** *Recommend: none while a glob is open.*
+- **D4 — Limit orders.** *Recommend: none in v1.*
+- **D5 — Graduation venue and LP.** *Recommend: Raydium CPMM with LP burned.* Alternatives: Burn & Earn with the Fee
+  Key to ops (a volume fee), or PumpSwap.
+- **D6 — Fee.** *Recommend: 0.5% both sides, to the ops account.* For reference, Steady charges 2%. Pump.fun's
+  curve fee is about 1.25% and varies with market cap.
+- **D7 — Curve slope.** *Recommend: default M = 3×, allowed 1.5×–6×.*
+- **D8 — Glob timing.** *Recommend: min 2, max 6, q = 1/2, opening glob 25 slots, no AMM `open_time` delay.*
+- **D9 — Creator allocation.** Steady allows 20%. *Recommend: cap 10%, locked until graduation (mandatory), 30-day
+  cliff and 90-day linear vest from graduation.*
+- **D10 — Token standard.** *Recommend: Token-2022 with only the metadata-pointer and metadata extensions,* which
+  Raydium CPMM accepts and which avoids a Metaplex dependency. Alternative: classic SPL plus Metaplex metadata.
+- **D11 — Stale glob tag.** If an order says glob 41 but 41 just closed, reject it (the client resubmits for 42), or
+  roll it into 42? *Recommend: reject. It's the user's only control over which glob they join.*
+- **D12 — Minimum order.** *Recommend: 0.001 SOL buys, and sells worth about that at the current price.*
+- **D13 — Upgrade authority.** *Recommend: David's key on devnet. A multisig before any mainnet discussion.*
+- **D14 — Toolchain.** Installed: Solana CLI 4.0.1, Anchor CLI **0.29.0**, rustc 1.95.0. Anchor 0.29 is old. I'll
+  check what Raydium's current cp-swap builds with and **ask before upgrading anything**.
+- **D15 — 256-bit math.** Hand-write a small 256-bit multiply-divide (~50 lines, fully tested), or add a crate such
+  as `ruint`? *Recommend: hand-written, no new dependency.*
+- **D16 — Accounts change.** Per-glob PDAs instead of a fixed ring (justified in 4.3). Confirm.
+
+---
+
+## 13. Milestone plan (from the handoff)
+
+1. **SPEC.md** — this document. *Written. Awaiting review.*
+2. Pure Rust clearing-math crate: P1–P8, Lemmas 1–3, capped glob, zero buys, zero sells, exact balance,
+   permutation tests, and a property-based fuzzer. *(Uses only std unless D15 says otherwise. Any dev-dependency such
+   as `proptest` will be asked about first.)*
+3. Anchor program `globber` on localnet: create, place, settle, claim.
+4. Graduation against the real Raydium CPMM program dumped from mainnet (read-only RPC).
+5. Devnet deploy plus a many-user simulation script.
+6. Later: minimal web UI.
+
+Nothing touches mainnet. No wallet keys. Devnet SOL only.

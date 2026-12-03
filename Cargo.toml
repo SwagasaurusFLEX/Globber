@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/globber-math"]
+members = ["crates/globber-math", "programs/globber"]
 
 [profile.release]
 overflow-checks = true

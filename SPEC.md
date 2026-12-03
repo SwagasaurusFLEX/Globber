@@ -305,7 +305,9 @@ About 100 bytes, roughly 0.0016 SOL rent, paid by the user and **refunded at cla
 - `base_vault`: curve-sale tokens plus sell escrow plus buyer claims owed.
 - `pool_reserve_vault`: tokens reserved for the AMM pool. Untouchable until `graduate`.
 - `vesting_vault`: creator allocation. Untouchable until graduation.
-- `fee_vault`: quote owed to ops.
+- Fees are not a separate vault. They sit in the quote vault and are tracked by the `Launch.fees_accrued` counter.
+  `sweep_fees` moves exactly that amount to the ops account. The vault never pays out below its own rent-exempt
+  minimum.
 
 Keeping pool and vesting tokens in separate vaults is what makes the solvency proof in section 6.6 work.
 
@@ -327,7 +329,7 @@ This is the lazy settlement. Whoever touches the launch first after a close pays
 |---|---|---|
 | `initialize_config` / `update_config` | admin | set global config. Affects future launches only |
 | `create_launch(params)` | anyone (the creator) | Validates params against config and derives Q0, T0 and vault amounts. Creates the mint with **mint authority revoked after minting N** and no freeze authority. Writes metadata. Funds the vaults. Sets the opening glob to start at the creation slot with length ≥ `opening_glob_slots`. **Does not accept an order.** |
-| `place_order(glob_id, side, amount, limit?, prev?)` | anyone | `advance()`. Rejects if status ≠ Curve. Rejects if `glob_id` ≠ the current open glob (stale tag means "retry", D11). Opens a new glob if the previous one closed. If `limit` is set, rejects when the indicative clearing price is past it (6.8). Escrows the funds: for buys, amount + fee, with the fee recorded. Creates the buyer's token account if missing, paid by the buyer, so delivery never has to. Adds to the glob totals and creates or tops up the `Order`. Enforces the minimum order size. **`prev` (optional accounts):** the caller's own settled, unclaimed `Order` on this launch plus its `Glob`. If present, it is claimed in the same transaction (5.1 fallback). |
+| `place_order(glob_id, side, amount, limit?)` | anyone | `advance()`. Rejects if status ≠ Curve. Rejects if `glob_id` ≠ the current open glob (stale tag means "retry", D11). Opens a new glob if the previous one closed. If `limit` is set, rejects when the indicative clearing price is past it (6.8). Escrows the funds: for buys, amount + fee, with the fee recorded. Creates the buyer's token account if missing, paid by the buyer, so delivery never has to. Adds to the glob totals and creates or tops up the `Order`. Enforces the minimum order size. **Previous-order fallback (5.1):** the client puts a `claim` for the caller's previous unclaimed order in front of `place_order` in the **same transaction**. One signature, and it is atomic. This avoids extra optional accounts and duplicate-account hazards inside `place_order`. |
 | `settle_glob(glob_id)` | anyone | `advance()` only. Lets a keeper or claimant settle without trading. |
 | `claim(glob_id, owner)` | **anyone** (normally the claim-keeper) | `advance()`. Requires the glob settled. Pays the fill and refund (section 6.5) **only to `owner`'s own wallet and token account**. The program checks both. Closes the `Order` (rent to owner) and decrements `unclaimed_count`. If zero, closes the `Glob` (rent to opener). Several claims fit in one transaction. |
 | `graduate` | anyone | Requires status = Graduating. Creates the AMM pool by CPI with the real quote (minus pool-creation costs) and the computed pool base. Burns LP tokens. Burns any unneeded pool-reserve tokens. Sets status = Graduated. Outstanding claims keep working. |
@@ -481,7 +483,7 @@ Fees aside, settlement moves value only between the glob's escrow and the curve'
 - **Quote.** Before settle, the vault holds real reserves R = Q − Q0 plus B escrowed. After settle the liabilities
   are R' = Q' − Q0, plus seller claims Σ gross_j, plus buyer refunds Σ refund_i. That is at most
   (Q − Q0) + B_e − QS + QS + (B − B_e) = R + B. Assets ≥ liabilities, with equality up to dust. Buyer fees sit in
-  `fee_vault` and are never mixed in.
+  `fees_accrued`, which is never paid to users.
 - **Base.** Symmetric, using TB and the seller refunds.
 
 **Lemma 3 (the curve never owes quote it doesn't hold).** At every point R = Q − Q0 ≥ 0.
@@ -593,7 +595,8 @@ The pool's share of the market supply (excluding the creator allocation) is
 ### 6.10 Fees
 One flat `fee_bps` on both sides, charged in quote:
 - **Buyers** pay the fee on top of their order at placement (`fee_i = ⌈b_i · fee_bps / 10000⌉`). It is held in
-  `fee_vault` and refunded pro-rata on the unfilled part of a capped glob.
+  the quote vault, counted in `fees_accrued` at settlement, and refunded pro-rata on the unfilled part of a capped
+  glob.
 - **Sellers** pay it on their gross proceeds at claim.
 
 Both are per-order formulas over glob constants, so P7 still holds. There are no creator fees on volume, no buybacks,
@@ -848,7 +851,7 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D11 | Stale glob tag: reject. |
 | D12 | Minimum order 0.001 SOL (sells: equivalent at the current price). |
 | D13 | Devnet upgrade authority = the project's devnet key. Multisig before any mainnet talk. |
-| D14 | Ask before upgrading Anchor (0.29.0 installed). |
+| D14 | Anchor **1.0.2**, the same as Raydium CPMM, with every Anchor sub-crate pinned to 1.0.2. The program builds with the installed Solana 4.0.1 toolchain (`cargo build-sbf`), so Solana 3.1.10 is not needed. The Anchor CLI upgrade is pending David running it himself (blocked by the auto-mode classifier). |
 | D15 | Hand-written 256-bit multiply-divide, no new crate. |
 | D16 | Per-glob PDAs instead of a ring. |
 | D17 | **Price band:** launch parameter `band_bps`, **default off**, config bounds 2%–50% when on (6.7). |
@@ -871,7 +874,9 @@ Small calls made while writing v0.2, open to override:
    clearing, band, graduation cap, limit check, fills, launch derivation, and 256-bit multiply-divide. Unit tests and
    a hand-rolled randomized property suite cover conservation, order independence, rounding toward the pool, zero
    buys, zero sells, exact balance, graduation-crossing globs and band-capped globs.
-3. Anchor program `globber` on localnet: create, place (with limit and inline previous-order claim), settle, claim.
+3. Anchor program `globber` (`programs/globber`): config, create, place (with limit), settle, claim, sweep. **Compiled.
+   Not yet tested**, because the LiteSVM test harness is pending approval. SOL quote backend only: the SPL quote backend
+   (FairSOL) is not written yet.
    Plus a claim-keeper script.
 4. Graduation against the real Raydium CPMM program dumped from mainnet (read-only RPC).
 5. Devnet deploy plus a many-user simulation script.

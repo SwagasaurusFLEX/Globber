@@ -261,7 +261,7 @@ Section 3.1 fields. About 400 bytes.
 | `current_glob_id`, `current_glob_open_slot` | |
 | `last_settled_glob_id` | |
 | `created_slot`, `graduated_slot` | |
-| `fees_accrued` | quote owed to ops, swept by `sweep_fees` |
+| `fees_accrued`, `fees_reserved` | fee-vault bookkeeping: fees earned and sweepable, and buy fees that may still be refunded |
 | `creator_alloc`, `creator_claimed` | vesting state |
 | vault addresses, bumps | |
 
@@ -299,15 +299,24 @@ A limit price is checked at placement only and is not stored (6.8).
 About 100 bytes, roughly 0.0016 SOL rent, paid by the user and **refunded at claim** when the account closes.
 
 ### 4.5 Vaults (token accounts owned by the launch PDA)
-- `quote_vault`: curve real reserves plus buy escrow plus seller claims owed. For SOL launches this is a
+- `quote_vault` (the **trading vault**): curve real reserves, buy escrow, seller proceeds owed and buyer refunds owed.
+  **It never holds fees.** For SOL launches this is a
   program-owned PDA holding **native lamports**, the way pump.fun holds SOL, so buyers pay and sellers receive plain
   SOL with no wSOL wrapping (section 9). For any other quote mint it is an SPL token account.
 - `base_vault`: curve-sale tokens plus sell escrow plus buyer claims owed.
 - `pool_reserve_vault`: tokens reserved for the AMM pool. Untouchable until `graduate`.
 - `vesting_vault`: creator allocation. Untouchable until graduation.
-- Fees are not a separate vault. They sit in the quote vault and are tracked by the `Launch.fees_accrued` counter.
-  `sweep_fees` moves exactly that amount to the ops account. The vault never pays out below its own rent-exempt
-  minimum.
+- `fee_vault`: a **separate** program-owned SOL vault holding only fees. Fees move into it the moment they are
+  charged:
+  - buy fees at placement, paid by the buyer straight into the fee vault;
+  - sell fees at claim, moved from the trading vault into the fee vault.
+- Fee bookkeeping: `fee_vault` balance above rent = `fees_accrued` + `fees_reserved`.
+  - `fees_reserved` is buy fees that may still be refunded: those in the open glob, and the unfilled share in a capped
+    glob until its buyers claim. When a glob's last order is claimed, its leftover reserve is released to
+    `fees_accrued`.
+  - `sweep_fees` moves `fees_accrued` to the ops account. That is the fee vault's whole balance, except buy fees still
+    owed back to buyers. It never touches the trading vault.
+- No vault ever pays out below its own rent-exempt minimum.
 
 Keeping pool and vesting tokens in separate vaults is what makes the solvency proof in section 6.6 work.
 
@@ -482,8 +491,15 @@ Fees aside, settlement moves value only between the glob's escrow and the curve'
 
 - **Quote.** Before settle, the vault holds real reserves R = Q − Q0 plus B escrowed. After settle the liabilities
   are R' = Q' − Q0, plus seller claims Σ gross_j, plus buyer refunds Σ refund_i. That is at most
-  (Q − Q0) + B_e − QS + QS + (B − B_e) = R + B. Assets ≥ liabilities, with equality up to dust. Buyer fees sit in
-  `fees_accrued`, which is never paid to users.
+  (Q − Q0) + B_e − QS + QS + (B − B_e) = R + B. Assets ≥ liabilities, with equality up to dust. Fees never enter
+  this vault's accounting. They live in the separate fee vault.
+
+The on-chain tests check both vaults to the lamport after every transaction:
+- the trading vault equals curve reserves + open buy escrow + seller proceeds owed + buyer refunds owed + rounding
+  dust;
+- the fee vault equals fees charged − fees refunded − fees swept.
+
+The expected values come from an independent model.
 - **Base.** Symmetric, using TB and the seller refunds.
 
 **Lemma 3 (the curve never owes quote it doesn't hold).** At every point R = Q − Q0 ≥ 0.
@@ -594,10 +610,10 @@ The pool's share of the market supply (excluding the creator allocation) is
 
 ### 6.10 Fees
 One flat `fee_bps` on both sides, charged in quote:
-- **Buyers** pay the fee on top of their order at placement (`fee_i = ⌈b_i · fee_bps / 10000⌉`). It is held in
-  the quote vault, counted in `fees_accrued` at settlement, and refunded pro-rata on the unfilled part of a capped
-  glob.
-- **Sellers** pay it on their gross proceeds at claim.
+- **Buyers** pay the fee on top of their order at placement (`fee_i = ⌈b_i · fee_bps / 10000⌉`). It goes straight
+  into the fee vault as reserved. At settlement the filled share becomes earned. The unfilled share of a capped glob
+  is refunded from the fee vault at claim.
+- **Sellers** pay it on their gross proceeds at claim. It moves from the trading vault into the fee vault.
 
 Both are per-order formulas over glob constants, so P7 still holds. There are no creator fees on volume, no buybacks,
 no platform token, and no priority lane.
@@ -772,7 +788,7 @@ bonds.
 
 ---
 
-## 9. Quote asset: SOL now, FairSOL later
+## 9. Quote asset: SOL now, the Ooze LST later
 
 The quote mint is a launch parameter checked against `allowed_quote_mints`. The program has one quote-vault interface
 with two backends:
@@ -784,16 +800,17 @@ with two backends:
 
 The clearing math is identical for both. Only the transfer helper differs.
 
-What changes for an LST quote such as FairSOL:
+What changes for an LST quote such as the Ooze LST (a planned liquid-staking token whose stake goes to fair-ordering
+validators; name not decided):
 - **No new code path.** It uses the SPL backend. Decimals come from the mint, and Q0 and G are in quote base units.
 - **Token-2022 extensions.** A quote mint with a transfer fee, transfer hook or similar would break exact
   conservation, because the vault receives less than the order amount. The allow-list only admits mints without
   such extensions, and the program re-checks at creation.
-- **Units drift.** An LST appreciates against SOL as staking rewards accrue. "85 FairSOL" is slightly more SOL every
+- **Units drift.** An LST appreciates against SOL as staking rewards accrue. "85 Ooze LST" is slightly more SOL every
   epoch. The UI should show both.
-- **Peg risk.** If FairSOL depegs, every curve priced in it reprices in SOL terms. Graduated pools inherit the risk.
-  Holders of FairSOL-quoted coins carry it on top of the coin's own risk. Display it.
-- **Liquidity after graduation.** A COIN/FairSOL pool is only as tradeable as FairSOL/SOL is liquid. Most aggregators
+- **Peg risk.** If the Ooze LST depegs, every curve priced in it reprices in SOL terms. Graduated pools inherit the
+  risk. Holders of coins quoted in the Ooze LST carry it on top of the coin's own risk. Display it.
+- **Liquidity after graduation.** A COIN/Ooze-LST pool is only as tradeable as Ooze-LST/SOL is liquid. Most aggregators
   route through SOL or USDC.
 - **Admin trust.** Adding a quote mint is an admin action, so the admin key controls which assets launches can use.
 
@@ -874,9 +891,11 @@ Small calls made while writing v0.2, open to override:
    clearing, band, graduation cap, limit check, fills, launch derivation, and 256-bit multiply-divide. Unit tests and
    a hand-rolled randomized property suite cover conservation, order independence, rounding toward the pool, zero
    buys, zero sells, exact balance, graduation-crossing globs and band-capped globs.
-3. Anchor program `globber` (`programs/globber`): config, create, place (with limit), settle, claim, sweep. **Compiled.
-   Not yet tested**, because the LiteSVM test harness is pending approval. SOL quote backend only: the SPL quote backend
-   (FairSOL) is not written yet.
+3. Anchor program `globber` (`programs/globber`): config, create, place (with limit), settle, claim, sweep, with a
+   separate fee vault.
+   - **Compiled.** The LiteSVM integration tests in `tests-litesvm/` are written but **not yet run**: litesvm 0.18.2
+     needs Rust 1.97.1, and 1.95 is installed.
+   - SOL quote backend only. The SPL quote backend (for the Ooze LST) is not written yet.
    Plus a claim-keeper script.
 4. Graduation against the real Raydium CPMM program dumped from mainnet (read-only RPC).
 5. Devnet deploy plus a many-user simulation script.

@@ -9,7 +9,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 use globber_math::{buy_fee, buyer_fill, derive_launch, limit_ok, seller_fill, LaunchInput, LimitPrice, Side};
 
 use crate::errors::GlobberError;
-use crate::logic::{advance, clear_params, curve, pay_from_vault, stored_clearing};
+use crate::logic::{advance, clear_params, curve, pay_from_vault, release_fee_reserve, stored_clearing};
 use crate::oracle::SLOT_HASHES_ID;
 use crate::state::*;
 
@@ -117,6 +117,8 @@ pub struct CreateLaunch<'info> {
     pub launch: Box<Account<'info, Launch>>,
     #[account(init, payer = creator, space = 8 + QuoteVault::INIT_SPACE, seeds = [QUOTE_VAULT_SEED, launch.key().as_ref()], bump)]
     pub quote_vault: Box<Account<'info, QuoteVault>>,
+    #[account(init, payer = creator, space = 8 + FeeVault::INIT_SPACE, seeds = [FEE_VAULT_SEED, launch.key().as_ref()], bump)]
+    pub fee_vault: Box<Account<'info, FeeVault>>,
     #[account(init, payer = creator, token::mint = mint, token::authority = launch, token::token_program = token_program,
         seeds = [BASE_VAULT_SEED, launch.key().as_ref()], bump)]
     pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
@@ -250,6 +252,7 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
     l.created_slot = now;
     l.bump = launch_bump;
     l.quote_vault_bump = ctx.bumps.quote_vault;
+    l.fee_vault_bump = ctx.bumps.fee_vault;
 
     let g = &mut ctx.accounts.glob;
     g.launch = launch_key;
@@ -312,6 +315,8 @@ pub struct PlaceOrder<'info> {
     pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, seeds = [QUOTE_VAULT_SEED, launch.key().as_ref()], bump = launch.quote_vault_bump)]
     pub quote_vault: Box<Account<'info, QuoteVault>>,
+    #[account(mut, seeds = [FEE_VAULT_SEED, launch.key().as_ref()], bump = launch.fee_vault_bump)]
+    pub fee_vault: Box<Account<'info, FeeVault>>,
     /// CHECK: address checked against the SlotHashes sysvar id.
     #[account(address = SLOT_HASHES_ID)]
     pub slot_hashes: UncheckedAccount<'info>,
@@ -386,15 +391,26 @@ pub fn place_order(ctx: Context<PlaceOrder>, glob_id: u64, side: OrderSide, amou
     let mut fee = 0;
     match side {
         OrderSide::Buy => {
+            // The order amount goes to the trading vault; the fee goes straight to the fee vault.
             fee = buy_fee(amount, a.launch.fee_bps);
-            let total = amount.checked_add(fee).ok_or(GlobberError::Overflow)?;
             system_program::transfer(
                 CpiContext::new(
                     a.system_program.key(),
                     system_program::Transfer { from: a.user.to_account_info(), to: a.quote_vault.to_account_info() },
                 ),
-                total,
+                amount,
             )?;
+            if fee > 0 {
+                system_program::transfer(
+                    CpiContext::new(
+                        a.system_program.key(),
+                        system_program::Transfer { from: a.user.to_account_info(), to: a.fee_vault.to_account_info() },
+                    ),
+                    fee,
+                )?;
+            }
+            // Reserved until settlement decides how much of it is earned (SPEC 6.10).
+            a.launch.fees_reserved = a.launch.fees_reserved.checked_add(fee).ok_or(GlobberError::Overflow)?;
             a.glob.buy_total = a.glob.buy_total.checked_add(amount).ok_or(GlobberError::Overflow)?;
             a.glob.buy_fee_total = a.glob.buy_fee_total.checked_add(fee).ok_or(GlobberError::Overflow)?;
         }
@@ -510,6 +526,8 @@ pub struct Claim<'info> {
     pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, seeds = [QUOTE_VAULT_SEED, launch.key().as_ref()], bump = launch.quote_vault_bump)]
     pub quote_vault: Box<Account<'info, QuoteVault>>,
+    #[account(mut, seeds = [FEE_VAULT_SEED, launch.key().as_ref()], bump = launch.fee_vault_bump)]
+    pub fee_vault: Box<Account<'info, FeeVault>>,
     /// CHECK: receives the glob's rent when its last order is claimed.
     #[account(mut, address = glob.opener)]
     pub opener: UncheckedAccount<'info>,
@@ -533,13 +551,24 @@ pub fn claim(ctx: Context<Claim>, glob_id: u64) -> Result<()> {
     let mint_key = a.launch.mint;
     let seeds: &[&[u8]] = &[LAUNCH_SEED, mint_key.as_ref(), &[a.launch.bump]];
     let signer = &[seeds];
+    let quote_vault = a.quote_vault.to_account_info();
+    let fee_vault = a.fee_vault.to_account_info();
+    let owner = a.owner.to_account_info();
     let (tokens, lamports, base_refund) = match a.order.side {
         OrderSide::Buy => {
             let f = buyer_fill(&c, a.order.amount, a.order.fee_paid).map_err(GlobberError::from)?;
-            (f.tokens, f.quote_refund.checked_add(f.fee_refund).ok_or(GlobberError::Overflow)?, 0)
+            // Unfilled quote comes from the trading vault, its unearned fee from the fee vault.
+            pay_from_vault(&quote_vault, &owner, f.quote_refund)?;
+            pay_from_vault(&fee_vault, &owner, f.fee_refund)?;
+            a.glob.fee_refund_reserved = a.glob.fee_refund_reserved.checked_sub(f.fee_refund).ok_or(GlobberError::Overflow)?;
+            a.launch.fees_reserved = a.launch.fees_reserved.checked_sub(f.fee_refund).ok_or(GlobberError::Overflow)?;
+            (f.tokens, f.quote_refund + f.fee_refund, 0)
         }
         OrderSide::Sell => {
             let f = seller_fill(&c, a.order.amount, a.launch.fee_bps).map_err(GlobberError::from)?;
+            // Seller fee is charged now: it moves from the trading vault into the fee vault.
+            pay_from_vault(&quote_vault, &owner, f.quote_net)?;
+            pay_from_vault(&quote_vault, &fee_vault, f.fee)?;
             a.launch.fees_accrued = a.launch.fees_accrued.checked_add(f.fee).ok_or(GlobberError::Overflow)?;
             (0, f.quote_net, f.base_refund)
         }
@@ -561,12 +590,12 @@ pub fn claim(ctx: Context<Claim>, glob_id: u64) -> Result<()> {
             DECIMALS,
         )?;
     }
-    pay_from_vault(&a.quote_vault.to_account_info(), &a.owner.to_account_info(), lamports)?;
 
     emit!(Claimed { launch: launch_key, glob_id, owner: a.order.owner, tokens, quote: lamports, base_refund });
 
     a.glob.unclaimed_count = a.glob.unclaimed_count.checked_sub(1).ok_or(GlobberError::Overflow)?;
     if a.glob.unclaimed_count == 0 {
+        release_fee_reserve(&mut a.launch, &mut a.glob)?;
         a.glob.close(a.opener.to_account_info())?;
     }
     Ok(())
@@ -580,16 +609,18 @@ pub struct SweepFees<'info> {
     pub config: Box<Account<'info, Config>>,
     #[account(mut, seeds = [LAUNCH_SEED, launch.mint.as_ref()], bump = launch.bump)]
     pub launch: Box<Account<'info, Launch>>,
-    #[account(mut, seeds = [QUOTE_VAULT_SEED, launch.key().as_ref()], bump = launch.quote_vault_bump)]
-    pub quote_vault: Box<Account<'info, QuoteVault>>,
+    #[account(mut, seeds = [FEE_VAULT_SEED, launch.key().as_ref()], bump = launch.fee_vault_bump)]
+    pub fee_vault: Box<Account<'info, FeeVault>>,
     /// CHECK: must be the configured ops account.
     #[account(mut, address = config.ops_account)]
     pub ops_account: UncheckedAccount<'info>,
 }
 
+/// Moves the fee vault's balance to ops, except buy fees that may still be refunded
+/// (`fees_reserved`). The trading vault is never touched.
 pub fn sweep_fees(ctx: Context<SweepFees>) -> Result<()> {
     let amount = ctx.accounts.launch.fees_accrued;
     require!(amount > 0, GlobberError::NothingToSweep);
     ctx.accounts.launch.fees_accrued = 0;
-    pay_from_vault(&ctx.accounts.quote_vault.to_account_info(), &ctx.accounts.ops_account.to_account_info(), amount)
+    pay_from_vault(&ctx.accounts.fee_vault.to_account_info(), &ctx.accounts.ops_account.to_account_info(), amount)
 }

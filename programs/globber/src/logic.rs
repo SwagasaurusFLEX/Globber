@@ -54,6 +54,15 @@ pub fn advance(launch: &mut Launch, launch_key: &Pubkey, glob: &mut Glob, slot_h
 }
 
 fn settle(launch: &mut Launch, launch_key: &Pubkey, glob: &mut Glob, close_slot: u64) -> Result<()> {
+    // An empty glob (only possible for the opening glob) settles as a no-op at the spot price.
+    if glob.buy_total == 0 && glob.sell_total == 0 {
+        glob.settled = true;
+        glob.close_slot = close_slot;
+        glob.price_num = launch.curve_quote as u128;
+        glob.price_den = launch.curve_base as u128;
+        launch.current_settled = true;
+        return Ok(());
+    }
     let c = clear(curve(launch), clear_params(launch), glob.buy_total, glob.sell_total).map_err(GlobberError::from)?;
     glob.settled = true;
     glob.close_slot = close_slot;
@@ -71,10 +80,11 @@ fn settle(launch: &mut Launch, launch_key: &Pubkey, glob: &mut Glob, close_slot:
     };
     launch.curve_quote = c.curve_after.quote;
     launch.curve_base = c.curve_after.base;
-    launch.fees_accrued = launch
-        .fees_accrued
-        .checked_add(buy_fees_earned(&c, glob.buy_fee_total))
-        .ok_or(GlobberError::Overflow)?;
+    // Buy fees: the filled share becomes earned; the rest stays reserved for refunds (SPEC 6.10).
+    let earned = buy_fees_earned(&c, glob.buy_fee_total);
+    glob.fee_refund_reserved = glob.buy_fee_total - earned;
+    launch.fees_reserved = launch.fees_reserved.checked_sub(earned).ok_or(GlobberError::Overflow)?;
+    launch.fees_accrued = launch.fees_accrued.checked_add(earned).ok_or(GlobberError::Overflow)?;
     launch.current_settled = true;
     if c.graduates() {
         launch.status = LaunchStatus::Graduating;
@@ -116,6 +126,15 @@ pub fn stored_clearing(launch: &Launch, glob: &Glob) -> globber_math::Clearing {
             _ => Cap::None,
         },
     }
+}
+
+/// Release whatever a fully claimed glob still reserves for fee refunds (rounding dust) into earned fees.
+pub fn release_fee_reserve(launch: &mut Launch, glob: &mut Glob) -> Result<()> {
+    let left = glob.fee_refund_reserved;
+    glob.fee_refund_reserved = 0;
+    launch.fees_reserved = launch.fees_reserved.checked_sub(left).ok_or(GlobberError::Overflow)?;
+    launch.fees_accrued = launch.fees_accrued.checked_add(left).ok_or(GlobberError::Overflow)?;
+    Ok(())
 }
 
 /// Move lamports out of a program-owned vault, never below its rent-exempt minimum.

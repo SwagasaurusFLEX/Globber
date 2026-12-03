@@ -7,6 +7,7 @@ pub const LAUNCH_SEED: &[u8] = b"launch";
 pub const GLOB_SEED: &[u8] = b"glob";
 pub const ORDER_SEED: &[u8] = b"order";
 pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
+pub const FEE_VAULT_SEED: &[u8] = b"fee_vault";
 pub const BASE_VAULT_SEED: &[u8] = b"base_vault";
 pub const POOL_VAULT_SEED: &[u8] = b"pool_vault";
 pub const VESTING_VAULT_SEED: &[u8] = b"vesting_vault";
@@ -77,10 +78,15 @@ pub struct Launch {
     // Bookkeeping.
     pub created_slot: u64,
     pub graduated_slot: u64,
+    /// Fees earned and sweepable to ops. Held in the fee vault.
     pub fees_accrued: u64,
+    /// Buy fees in the fee vault that may still be refunded (open glob, or unclaimed refunds of a
+    /// capped glob). Invariant: fee vault balance above rent == fees_accrued + fees_reserved.
+    pub fees_reserved: u64,
     pub creator_claimed: u64,
     pub bump: u8,
     pub quote_vault_bump: u8,
+    pub fee_vault_bump: u8,
 }
 
 /// One glob (SPEC 4.3). Closed when its last order is claimed; rent goes back to `opener`.
@@ -95,6 +101,8 @@ pub struct Glob {
     pub buy_total: u64,
     pub sell_total: u64,
     pub buy_fee_total: u64,
+    /// Buy fees set aside at settlement for refunds on the unfilled part (capped globs only).
+    pub fee_refund_reserved: u64,
     pub order_count: u32,
     pub unclaimed_count: u32,
     pub settled: bool,
@@ -131,10 +139,16 @@ pub struct Order {
     pub bump: u8,
 }
 
-/// Native-SOL quote vault (SPEC 4.5, 9): a program-owned PDA holding lamports.
+/// Native-SOL trading vault (SPEC 4.5, 9): a program-owned PDA holding lamports for curve
+/// reserves, buy escrow, seller proceeds owed and buyer refunds owed. Never holds fees.
 #[account]
 #[derive(InitSpace)]
 pub struct QuoteVault {}
+
+/// Fee vault (SPEC 4.5): a separate program-owned PDA holding only fee lamports.
+#[account]
+#[derive(InitSpace)]
+pub struct FeeVault {}
 
 /// Limit price as a ratio: at most (buy) / at least (sell) `quote` per `base`.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]

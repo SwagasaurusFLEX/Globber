@@ -1,0 +1,23 @@
+# Pins for the `anchor` CLI (installed via avm). Without the solana_version pin, the avm proxy
+# switches the active Solana CLI to whatever its Anchor version was built with (3.1.10 for 1.0.2).
+# The program is built and tested with Solana 4.0.1 (`cargo build-sbf`, platform-tools v1.53).
+# Note: avm maps Solana 4.x to platform-tools v1.57 and will download it on the first `anchor`
+# command; that is not needed for building or testing, so `anchor` is not run without asking.
+[toolchain]
+anchor_version = "1.0.2"
+solana_version = "4.0.1"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+globber = "BoDkFk8p1crfAc43ZFdfvH7Xp1bqW37TG4wsEBg4MPM7"
+
+[programs.devnet]
+globber = "BoDkFk8p1crfAc43ZFdfvH7Xp1bqW37TG4wsEBg4MPM7"
+
+[provider]
+# Devnet only. Never mainnet, never ~/.config/solana/id.json.
+cluster = "devnet"
+wallet = "keys/devnet-wallet.json"

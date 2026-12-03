@@ -1,0 +1,22 @@
+[package]
+name = "globber-keeper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Claim-keeper (SPEC 5.1): settles closed globs, delivers every order, graduates launches. Devnet/localnet only."
+
+# Own workspace, like tests-litesvm: its Solana client crates never touch the program's lockfile.
+[workspace]
+
+[dependencies]
+solana-rpc-client = "=4.3.0"
+solana-rpc-client-api = "=4.3.0"
+solana-account-decoder-client-types = "=4.3.0"
+solana-commitment-config = "3"
+solana-keypair = "3"
+solana-signer = "3"
+solana-transaction = "4"
+solana-message = "4"
+solana-instruction = "3"
+solana-pubkey = "4"
+solana-sha256-hasher = { version = "3", features = ["sha2"] }

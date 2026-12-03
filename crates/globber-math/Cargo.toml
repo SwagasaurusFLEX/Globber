@@ -1,0 +1,10 @@
+[package]
+name = "globber-math"
+version = "0.1.0"
+edition = "2021"
+description = "Globber clearing math: uniform-price glob clearing on a constant-product curve (SPEC.md section 6)"
+license = "UNLICENSED"
+publish = false
+
+# No dependencies on purpose (SPEC.md D15): everything, including 256-bit multiply-divide, is hand-written.
+[dependencies]

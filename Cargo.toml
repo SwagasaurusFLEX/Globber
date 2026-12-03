@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["crates/globber-math"]
+
+[profile.release]
+overflow-checks = true

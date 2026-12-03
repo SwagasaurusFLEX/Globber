@@ -1,7 +1,8 @@
 # Globber — Specification v0.2
 
 Status: **v0.1 reviewed by David; v0.2 incorporates his decisions** (handoff section "Decisions after SPEC.md v0.1").
-The clearing-math crate (deliverable 2) is being built against this version. No on-chain program exists yet.
+The clearing-math crate (deliverable 2, `crates/globber-math`) implements section 6 and is **compiled and tested**:
+20 tests, about 230,000 random globs and 300 simulated launches. No on-chain program exists yet.
 Date: 2026-12-02. Author: Claude Code for Ooze Labs. Owner: David.
 
 Sections 1–2 are plain language. Sections 3 onward are the engineering spec. Section 12 records the resolved
@@ -541,6 +542,8 @@ Integer rule: B_grad = the largest integer x ≤ the current buy limit with Q'_i
 - Q'_int(x) is within 1 of its exact value.
 - So B_grad is found by stepping from ⌊B_grad*⌋. Under the slope bounds that takes at most 3 steps, and the crate
   enforces a hard limit of 8. That is constant compute.
+- Q'_int rises in steps of exactly 0 or 1, so a graduating glob lands **exactly** on C, to the lamport. The crate's
+  tests assert this for every graduating glob.
 
 **Order of application. The tighter cap wins.**
 1. Compute the uncapped price. Apply the band if it is on and binding. This gives B_e = min(B, B_band) or

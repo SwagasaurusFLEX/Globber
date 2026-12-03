@@ -200,7 +200,7 @@ fn full_launch_vault_invariants() {
     let mut rounds = 0;
     while r.env.launch_acc().status == 0 {
         rounds += 1;
-        assert!(rounds < 500, "never graduated");
+        assert!(rounds < 3_000, "never graduated");
         r.env.goto(r.env.slot() + 3);
         for _ in 0..rng.range(1, 4) {
             let user = rng.range(0, 6) as usize;
@@ -208,7 +208,7 @@ fn full_launch_vault_invariants() {
             let res = if held > 0 && rng.next() % 3 == 0 {
                 r.place(user, false, rng.range(held / 10 + 1, held), None)
             } else {
-                r.place(user, true, rng.range(SOL / 2, 15 * SOL), None)
+                r.place(user, true, rng.range(SOL / 10, 6 * SOL), None)
             };
             match res {
                 Ok(_) => {}

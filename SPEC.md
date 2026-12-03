@@ -2,7 +2,8 @@
 
 Status: **v0.1 reviewed by David; v0.2 incorporates his decisions** (handoff section "Decisions after SPEC.md v0.1").
 The clearing-math crate (deliverable 2, `crates/globber-math`) implements section 6 and is **compiled and tested**:
-20 tests, about 230,000 random globs and 300 simulated launches. No on-chain program exists yet.
+20 tests, about 230,000 random globs and 300 simulated launches. The on-chain program (deliverable 3, minus graduation) is
+**compiled and tested in LiteSVM**. Nothing is deployed.
 Date: 2026-12-02. Author: Claude Code for Ooze Labs. Owner: David.
 
 Sections 1–2 are plain language. Sections 3 onward are the engineering spec. Section 12 records the resolved
@@ -893,8 +894,10 @@ Small calls made while writing v0.2, open to override:
    buys, zero sells, exact balance, graduation-crossing globs and band-capped globs.
 3. Anchor program `globber` (`programs/globber`): config, create, place (with limit), settle, claim, sweep, with a
    separate fee vault.
-   - **Compiled.** The LiteSVM integration tests in `tests-litesvm/` are written but **not yet run**: litesvm 0.18.2
-     needs Rust 1.97.1, and 1.95 is installed.
+   - **Compiled and tested on localnet (LiteSVM)**: 9 integration tests in `tests-litesvm/`, which is pinned to Rust
+     1.97.1 by its own `rust-toolchain.toml`. One is a full launch with 132 random globs through graduation, checking
+     both vaults to the lamport after every transaction.
+   - A deliberate fee-misrouting bug was caught by the vault checks on the first order.
    - SOL quote backend only. The SPL quote backend (for the Ooze LST) is not written yet.
    Plus a claim-keeper script.
 4. Graduation against the real Raydium CPMM program dumped from mainnet (read-only RPC).

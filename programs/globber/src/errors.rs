@@ -38,6 +38,18 @@ pub enum GlobberError {
     VaultShort,
     #[msg("Nothing to sweep")]
     NothingToSweep,
+    #[msg("Launch is not waiting to graduate")]
+    NotGraduating,
+    #[msg("Launch has not graduated")]
+    NotGraduated,
+    #[msg("Wrong Raydium account")]
+    BadAmmAccount,
+    #[msg("Raydium pool creation is disabled for this config")]
+    AmmCreateDisabled,
+    #[msg("Raise too small to cover pool creation costs")]
+    RaiseTooSmall,
+    #[msg("Nothing vested to claim yet")]
+    NothingVested,
 }
 
 impl From<globber_math::MathError> for GlobberError {

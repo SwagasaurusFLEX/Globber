@@ -3,8 +3,9 @@
 Status: **v0.1 reviewed by David; v0.2 incorporates his decisions** (handoff section "Decisions after SPEC.md v0.1").
 The clearing-math crate (deliverable 2, `crates/globber-math`) implements section 6 and is **compiled and tested**:
 20 tests, about 230,000 random globs and 300 simulated launches. The on-chain program (deliverable 3, minus graduation) is
-**compiled and tested in LiteSVM**. Nothing is deployed.
-Date: 2026-12-02. Author: Claude Code for Ooze Labs. Owner: David.
+**compiled and tested in LiteSVM**, including graduation into the real Raydium CPMM program (deliverable 4).
+Nothing is deployed.
+Date: 2026-12-03. Author: Claude Code for Ooze Labs. Owner: David.
 
 Sections 1–2 are plain language. Sections 3 onward are the engineering spec. Section 12 records the resolved
 decisions and the few small calls made while writing v0.2.
@@ -305,7 +306,9 @@ About 100 bytes, roughly 0.0016 SOL rent, paid by the user and **refunded at cla
   program-owned PDA holding **native lamports**, the way pump.fun holds SOL, so buyers pay and sellers receive plain
   SOL with no wSOL wrapping (section 9). For any other quote mint it is an SPL token account.
 - `base_vault`: curve-sale tokens plus sell escrow plus buyer claims owed.
-- `pool_reserve_vault`: tokens reserved for the AMM pool. Untouchable until `graduate`.
+- `pool_reserve_vault`: tokens reserved for the AMM pool. Untouchable until `graduate`. Its token authority is the
+  **pool authority**, a system-owned PDA with no data (`["pool_authority", launch]`) that acts as the Raydium pool
+  creator at graduation (8.2). Only `graduate` signs for it.
 - `vesting_vault`: creator allocation. Untouchable until graduation.
 - `fee_vault`: a **separate** program-owned SOL vault holding only fees. Fees move into it the moment they are
   charged:
@@ -343,7 +346,7 @@ This is the lazy settlement. Whoever touches the launch first after a close pays
 | `settle_glob(glob_id)` | anyone | `advance()` only. Lets a keeper or claimant settle without trading. |
 | `claim(glob_id, owner)` | **anyone** (normally the claim-keeper) | `advance()`. Requires the glob settled. Pays the fill and refund (section 6.5) **only to `owner`'s own wallet and token account**. The program checks both. Closes the `Order` (rent to owner) and decrements `unclaimed_count`. If zero, closes the `Glob` (rent to opener). Several claims fit in one transaction. |
 | `graduate` | anyone | Requires status = Graduating. Creates the AMM pool by CPI with the real quote (minus pool-creation costs) and the computed pool base. Burns LP tokens. Burns any unneeded pool-reserve tokens. Sets status = Graduated. Outstanding claims keep working. |
-| `claim_vested` | creator | Linear vesting from `graduated_slot` + cliff. Fails before graduation. |
+| `claim_vested` | creator | Nothing until `graduated_slot` + cliff, then linear over `vest_duration_slots` (10). Fails before graduation. |
 | `sweep_fees` | anyone | Moves `fees_accrued` to `ops_account`. |
 
 **No `cancel_order`** (decided, D3). A cancel while the glob is open is a free option. Place early, watch the
@@ -752,17 +755,37 @@ raydium-cp-swap repo, and `~/pump-public-docs` (PumpSwap README and fee READMEs)
 IDs on-chain before devnet.*
 
 ### 8.2 `graduate` steps
-1. Require status = Graduating. The capped glob is settled.
-2. quote_in = R − pool_creation_costs (the 0.15 SOL fee plus rent, paid from the raise, as pump.fun and LaunchLab do).
-   For SOL launches the program moves quote_in lamports into a wSOL token account and syncs it, because Raydium
-   needs SPL vaults.
-3. base_in = min(⌊quote_in · T' / Q'⌋, pool_reserve_vault balance), so the pool opens at the curve's final spot price
-   (not at p*). The reserve's margin (8.3) means the min never binds in practice.
-4. CPI `initialize` with the two mints sorted by pubkey bytes, as CPMM requires, and `open_time` = now.
-5. Burn all LP tokens received. Burn any leftover `pool_reserve_vault` tokens. Do the same for any leftover curve-sale
-   tokens beyond outstanding claims.
-6. status = Graduated. Record `graduated_slot` (vesting clock starts).
-7. Claims from earlier globs and the capped glob still work. Users can claim any time afterwards.
+Permissionless. Anyone (normally the claim-keeper) sends it once the graduation glob has settled. Raydium needs a
+pool creator that signs, pays rents and the create fee, and owns the deposited tokens. A program account with data
+can't pay through the system program, so Globber uses the **pool authority** PDA (4.5) for that role.
+
+1. Require status = Graduating. The graduation glob is settled.
+2. Raise R = Q' − Q0. Raydium's costs are computed exactly from its account sizes: the AmmConfig's create fee
+   (0.15 SOL) plus rent for the pool state, observation account, LP mint, LP token account and the two pool vaults.
+   That is **180,769,560 lamports (about 0.181 SOL)** at current rent. quote_in = R − costs. The costs come out of the
+   raise, as on pump.fun and LaunchLab.
+3. Move R from the trading vault to the pool authority. It wraps quote_in into a temporary wSOL account
+   (`["grad_wsol", launch]`, rent fronted by the caller) and keeps `costs` to pay Raydium.
+4. base_in = min(⌊quote_in · T' / Q'⌋, pool reserve), so the pool opens at the curve's final spot price (not at p*).
+5. CPI Raydium `initialize` with the two mints sorted by key bytes and `open_time` = 0 (Raydium makes it now + 1 s).
+   **The pool-state account is Globber's own PDA** (`["amm_pool", launch]`), which Raydium accepts as a signed
+   account, not Raydium's canonical PDA. Anyone can create the canonical COIN/SOL pool before graduation, because
+   tokens are transferable. If graduation used that address, a griefer could block it forever by creating it first.
+   With our own PDA graduation can't be blocked (T16).
+6. Burn every LP token received. Raydium itself keeps 100 LP units locked and never mints them.
+7. Close the temporary wSOL account and refund its rent to the caller. Any lamports still with the pool authority
+   (only possible if someone pre-funded one of Raydium's addresses) go back to the trading vault.
+8. Burn the unused pool reserve. Burn the unsold curve-sale tokens: base_vault started at T0 − ⌊k0/C⌋ and the curve
+   has paid out T0 − T' net, so the unsold part is exactly T' − ⌊k0/C⌋. Everything else in base_vault is owed to
+   holders of unclaimed orders.
+9. status = Graduated. Record `graduated_slot` (the vesting clock starts) plus `amm_pool`, `pool_quote_in`,
+   `pool_base_in`, `pool_costs` and `burned_at_graduation` on the launch.
+10. Claims from earlier globs and the graduation glob still work, before or after `graduate`, in any order.
+
+The Raydium program ID and AmmConfig are compile-time constants, not admin config, so no admin key can redirect a
+graduation. Build with the `devnet` feature for the devnet IDs. **Tested** in LiteSVM against the real program dumped
+from mainnet. An 85 SOL raise put 84.819 SOL plus 365.1M tokens into the pool. A holder then sold into that pool
+through Raydium's own `swap_base_input` and got the constant-product amount minus Raydium's 0.25% fee.
 
 ### 8.3 Vault funding at creation
 Let N_m = N − c·N be the market supply. With a = Q0/C, the curve-sale tokens are about T0·(1 − a), and the pool
@@ -776,8 +799,16 @@ pool_reserve_vault = N_m − base_vault                                  ≥ 1.0
 vesting_vault      = c · N
 ```
 
-N is fixed. The unused part of the pool reserve, about 0.1%, is burned at graduation, so final circulating supply is
-very slightly under N. That is stated publicly.
+N is fixed. The unused pool reserve is burned at graduation, so final circulating supply is slightly under N. It
+consists of the 0.1% margin plus the share that matches Raydium's costs, because the pool gets R − costs instead of
+G, so it needs that much less base. Measured in tests:
+
+| Target G | Unused reserve burned | Share of total supply |
+|---|---|---|
+| 85 SOL | 1.144M tokens (0.31% of the reserve) | 0.11% |
+| 10 SOL | 6.3M–7.0M tokens (about 1.9% of the reserve) | about 0.65% |
+
+The unsold curve-sale part is a few base units at most. That is stated publicly.
 
 ### 8.4 If a launch never bonds
 Nothing breaks and nothing expires. The curve keeps trading in globs indefinitely, like a pump.fun coin that never
@@ -823,7 +854,10 @@ validators; name not decided):
   order in the same block has no edge. The launch is publicly visible and everyone can join the first glob at the same
   price.
 - Optional creator allocation of up to `max_creator_alloc_bps`. It sits in `vesting_vault`, shown publicly, and is
-  **locked until graduation** (required by Lemma 3). It then vests linearly after the cliff.
+  **locked until graduation** (required by Lemma 3). Nothing unlocks until `graduated_slot + vest_cliff_slots`. From
+  then it unlocks linearly and is fully vested `vest_duration_slots` later:
+  `vested = alloc · min(now − (graduated_slot + cliff), duration) / duration`. A zero duration means fully vested at the
+  cliff. Only the creator can claim, into their own token account.
 - No creator fee on volume.
 
 ---
@@ -847,6 +881,7 @@ validators; name not decided):
 | T13 | **Regulatory** | Launchpads that take public deposits draw regulatory attention in several jurisdictions. | Noted, not assessed. This spec offers no legal conclusions. Get advice before mainnet. |
 | **T14** | **Priority-fee race to land in an earlier glob** | Each coin has one writable launch account and one current glob account, and Solana limits writes per account per block (T7). On a hot launch more orders arrive than fit, and validators admit higher priority fees first. **Within a glob position is worthless, but across globs being earlier is worth the price step between this glob and the next.** So in a frenzy people will pay to land one glob earlier. No launchpad can remove the block limit. | Globber shrinks the prize: from "the cheapest price on the whole curve" (pump.fun) to "one glob's price step". **The optional band caps that step at β** (e.g. 10%), which caps what the race is worth. With the band off, the step is unbounded in a frenzy. |
 | T15 | Claim-keeper outage | Ooze Labs' keeper stops, so delivery stops. | Funds are never at risk, only delayed. `claim` is permissionless, so anyone or the UI can claim. A user's next order claims their previous one. |
+| T16 | Graduation griefing and pool fragmentation | Anyone holding the coin can create a COIN/SOL Raydium pool (at Raydium's canonical address, or any other) before graduation, at a price of their choosing. | **Can't block graduation:** Globber's pool lives at its own PDA, which only Globber can sign for. **Can't redirect it:** the Raydium program and config are compiled in. **Fragmentation is accepted:** a side pool can exist, and arbitrage aligns it with the real pool. The UI and indexers should treat `launch.amm_pool` as canonical. |
 
 ---
 
@@ -899,8 +934,14 @@ Small calls made while writing v0.2, open to override:
      both vaults to the lamport after every transaction.
    - A deliberate fee-misrouting bug was caught by the vault checks on the first order.
    - SOL quote backend only. The SPL quote backend (for the Ooze LST) is not written yet.
-   Plus a claim-keeper script.
-4. Graduation against the real Raydium CPMM program dumped from mainnet (read-only RPC).
+   Plus a claim-keeper script (not written yet).
+4. **Graduation and creator vesting: compiled and tested on localnet (LiteSVM)** against the real Raydium CPMM program
+   and its config-0 and fee-receiver accounts, dumped read-only from mainnet into `tests-litesvm/fixtures/`.
+   - 11 integration tests in total.
+   - The full random launch now graduates, and both vault invariants hold through graduation. The trading vault is
+     left with exactly the 13 lamports of rounding dust.
+   - A holder then trades on the new pool through Raydium.
+   - A deliberate bug that burned only half the LP tokens failed 4 tests.
 5. Devnet deploy plus a many-user simulation script.
 6. Later: minimal web UI.
 

@@ -11,6 +11,14 @@ pub const FEE_VAULT_SEED: &[u8] = b"fee_vault";
 pub const BASE_VAULT_SEED: &[u8] = b"base_vault";
 pub const POOL_VAULT_SEED: &[u8] = b"pool_vault";
 pub const VESTING_VAULT_SEED: &[u8] = b"vesting_vault";
+/// System-owned PDA (no data) that acts as the Raydium pool creator at graduation: it owns the
+/// pool-reserve tokens, pays Raydium's rents and create fee, and receives (then burns) the LP tokens.
+pub const POOL_AUTHORITY_SEED: &[u8] = b"pool_authority";
+/// Temporary wSOL account (owned by the pool authority) that carries the raise into the pool.
+pub const GRAD_WSOL_SEED: &[u8] = b"grad_wsol";
+/// The Raydium pool-state account is this program's PDA (not Raydium's canonical PDA), so nobody can
+/// front-run graduation by creating the canonical pool first. Raydium accepts any signing address.
+pub const AMM_POOL_SEED: &[u8] = b"amm_pool";
 
 /// Token decimals for every Globber coin.
 pub const DECIMALS: u8 = 6;
@@ -87,6 +95,17 @@ pub struct Launch {
     pub bump: u8,
     pub quote_vault_bump: u8,
     pub fee_vault_bump: u8,
+    // Graduation record (appended; set by `graduate`).
+    pub pool_authority_bump: u8,
+    /// Raydium CPMM pool-state address.
+    pub amm_pool: Pubkey,
+    /// Quote (lamports) and tokens deposited into the pool.
+    pub pool_quote_in: u64,
+    pub pool_base_in: u64,
+    /// Raydium create fee plus rents paid from the raise.
+    pub pool_costs: u64,
+    /// Tokens burned at graduation (unused pool reserve + unsold curve tokens).
+    pub burned_at_graduation: u64,
 }
 
 /// One glob (SPEC 4.3). Closed when its last order is claimed; rent goes back to `opener`.

@@ -11,6 +11,8 @@ name = "globber"
 
 [features]
 default = []
+# Build for devnet: Raydium devnet program and config (src/raydium.rs).
+devnet = []
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []

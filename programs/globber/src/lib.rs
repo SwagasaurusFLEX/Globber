@@ -1,17 +1,20 @@
 //! Globber: a Solana token launchpad whose bonding-curve phase runs as frequent batch auctions
 //! ("globs"). Same glob, same price. See SPEC.md.
 //!
-//! Deliverable 3 scope: config, create_launch, place_order, settle_glob, claim, sweep_fees.
-//! Graduation into Raydium CPMM and creator vesting claims are deliverable 4.
+//! Instructions: config, create_launch, place_order, settle_glob, claim, sweep_fees (deliverable 3),
+//! graduate into Raydium CPMM and claim_vested (deliverable 4).
 
 use anchor_lang::prelude::*;
 
 pub mod errors;
+pub mod graduate;
 pub mod instructions;
 pub mod logic;
 pub mod oracle;
+pub mod raydium;
 pub mod state;
 
+use graduate::*;
 use instructions::*;
 use state::{ConfigArgs, CreateLaunchArgs, LimitPriceArg, OrderSide};
 
@@ -60,5 +63,16 @@ pub mod globber {
     /// Permissionless: move accrued fees to the ops account.
     pub fn sweep_fees(ctx: Context<SweepFees>) -> Result<()> {
         instructions::sweep_fees(ctx)
+    }
+
+    /// Permissionless: once the graduation glob has settled, create the Raydium CPMM pool from the
+    /// raise, burn the LP tokens and the unused tokens (SPEC 8.2).
+    pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
+        graduate::graduate(ctx)
+    }
+
+    /// Creator: claim the vested part of the creator allocation (SPEC 10).
+    pub fn claim_vested(ctx: Context<ClaimVested>) -> Result<()> {
+        graduate::claim_vested(ctx)
     }
 }

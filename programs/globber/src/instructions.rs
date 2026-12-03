@@ -122,7 +122,11 @@ pub struct CreateLaunch<'info> {
     #[account(init, payer = creator, token::mint = mint, token::authority = launch, token::token_program = token_program,
         seeds = [BASE_VAULT_SEED, launch.key().as_ref()], bump)]
     pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
-    #[account(init, payer = creator, token::mint = mint, token::authority = launch, token::token_program = token_program,
+    /// CHECK: system-owned PDA with no data that will create the Raydium pool at graduation. Seeds checked.
+    #[account(seeds = [POOL_AUTHORITY_SEED, launch.key().as_ref()], bump)]
+    pub pool_authority: UncheckedAccount<'info>,
+    /// Pool reserve, owned by the pool authority so it can be deposited into Raydium directly.
+    #[account(init, payer = creator, token::mint = mint, token::authority = pool_authority, token::token_program = token_program,
         seeds = [POOL_VAULT_SEED, launch.key().as_ref()], bump)]
     pub pool_vault: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(init, payer = creator, token::mint = mint, token::authority = launch, token::token_program = token_program,
@@ -253,6 +257,7 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
     l.bump = launch_bump;
     l.quote_vault_bump = ctx.bumps.quote_vault;
     l.fee_vault_bump = ctx.bumps.fee_vault;
+    l.pool_authority_bump = ctx.bumps.pool_authority;
 
     let g = &mut ctx.accounts.glob;
     g.launch = launch_key;

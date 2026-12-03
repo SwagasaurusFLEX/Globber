@@ -5,6 +5,7 @@
 
 use globber_math::{buy_fee, buyer_fill, clear, seller_fill, ClearParams, Clearing, Curve};
 use litesvm::LiteSVM;
+use solana_account::Account;
 use solana_address::Address;
 use solana_clock::Clock;
 use solana_hash::Hash;
@@ -42,6 +43,31 @@ pub fn loader_v3() -> Address {
 }
 pub fn compute_budget() -> Address {
     addr("ComputeBudget111111111111111111111111111111")
+}
+pub fn spl_token() -> Address {
+    addr("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+}
+pub fn rent_sysvar() -> Address {
+    addr("SysvarRent111111111111111111111111111111111")
+}
+pub fn native_mint() -> Address {
+    addr("So11111111111111111111111111111111111111112")
+}
+// Raydium CPMM, mainnet addresses (the program is the real one, dumped from mainnet).
+pub fn cpmm() -> Address {
+    addr("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C")
+}
+pub fn amm_config() -> Address {
+    addr("D4FPEruKEHrG5TenZ2mpDGEfu1iUvTiqBxvpU8HLBvC2")
+}
+pub fn create_pool_fee_receiver() -> Address {
+    addr("DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8")
+}
+pub fn cpmm_pda(seeds: &[&[u8]]) -> Address {
+    Address::find_program_address(seeds, &cpmm()).0
+}
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
 pub fn pda(seeds: &[&[u8]]) -> Address {
@@ -96,6 +122,14 @@ pub struct LaunchAcc {
     pub current_settled: bool,
     pub fees_accrued: u64,
     pub fees_reserved: u64,
+    pub creator_alloc: u64,
+    pub graduated_slot: u64,
+    pub creator_claimed: u64,
+    pub amm_pool: Address,
+    pub pool_quote_in: u64,
+    pub pool_base_in: u64,
+    pub pool_costs: u64,
+    pub burned_at_graduation: u64,
 }
 pub fn parse_launch(d: &[u8]) -> LaunchAcc {
     let mut c = Cur::new(d);
@@ -103,7 +137,8 @@ pub fn parse_launch(d: &[u8]) -> LaunchAcc {
     let status = c.u8();
     let fee_bps = c.u16();
     let band_bps = c.u16();
-    c.u16(); c.u16(); c.u64(); c.u64(); c.u64(); c.u64();
+    c.u16(); c.u16(); c.u64(); c.u64(); c.u64();
+    let creator_alloc = c.u64();
     let q0 = c.u64();
     let t0 = c.u64();
     let graduation_quote = c.u64();
@@ -116,10 +151,22 @@ pub fn parse_launch(d: &[u8]) -> LaunchAcc {
     let current_open_slot = c.u64();
     c.u16(); c.u16();
     let current_settled = c.u8() == 1;
-    c.u64(); c.u64();
+    c.u64();
+    let graduated_slot = c.u64();
     let fees_accrued = c.u64();
     let fees_reserved = c.u64();
-    LaunchAcc { status, fee_bps, band_bps, q0, t0, graduation_quote, base_vault_amount, pool_reserve_amount, curve_quote, curve_base, current_glob_id, current_open_slot, current_settled, fees_accrued, fees_reserved }
+    let creator_claimed = c.u64();
+    c.u8(); c.u8(); c.u8(); c.u8();
+    let amm_pool = c.key();
+    let pool_quote_in = c.u64();
+    let pool_base_in = c.u64();
+    let pool_costs = c.u64();
+    let burned_at_graduation = c.u64();
+    LaunchAcc {
+        status, fee_bps, band_bps, q0, t0, graduation_quote, base_vault_amount, pool_reserve_amount, curve_quote, curve_base,
+        current_glob_id, current_open_slot, current_settled, fees_accrued, fees_reserved, creator_alloc, graduated_slot,
+        creator_claimed, amm_pool, pool_quote_in, pool_base_in, pool_costs, burned_at_graduation,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +249,21 @@ impl Env {
         let so = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/globber.so"))
             .expect("build the program first: cargo build-sbf in programs/globber");
         svm.add_program(program_id(), &so).unwrap();
+        // The real Raydium CPMM program and the accounts it reads, as snapshotted from mainnet.
+        svm.add_program(cpmm(), &fixture("raydium_cpmm.so")).unwrap();
+        for (a, owner, f) in [
+            (amm_config(), cpmm(), "amm_config_0.bin"),
+            (create_pool_fee_receiver(), spl_token(), "create_pool_fee_receiver.bin"),
+            (native_mint(), spl_token(), "native_mint.bin"),
+        ] {
+            let data = fixture(f);
+            let mut lamports = svm.minimum_balance_for_rent_exemption(data.len());
+            if f == "create_pool_fee_receiver.bin" {
+                // A native (wSOL) account: lamports must equal rent reserve + token amount.
+                lamports += u64::from_le_bytes(data[64..72].try_into().unwrap());
+            }
+            svm.set_account(a, Account { lamports, data, owner, executable: false, rent_epoch: 0 }).unwrap();
+        }
         let admin = Keypair::new();
         // LiteSVM deploys with no upgrade authority; set it to `admin` so initialize_config's check runs for real.
         let pd = Address::find_program_address(&[program_id().as_ref()], &loader_v3()).0;
@@ -281,6 +343,27 @@ impl Env {
     pub fn ata(&self, owner: &Address) -> Address {
         Address::find_program_address(&[owner.as_ref(), token_2022().as_ref(), self.mint.as_ref()], &ata_program()).0
     }
+    pub fn pool_authority(&self) -> Address { pda(&[b"pool_authority", self.launch.as_ref()]) }
+    pub fn grad_wsol(&self) -> Address { pda(&[b"grad_wsol", self.launch.as_ref()]) }
+    pub fn amm_pool(&self) -> Address { pda(&[b"amm_pool", self.launch.as_ref()]) }
+    pub fn lp_mint(&self) -> Address { cpmm_pda(&[b"pool_lp_mint", self.amm_pool().as_ref()]) }
+    pub fn lp_token(&self) -> Address {
+        Address::find_program_address(&[self.pool_authority().as_ref(), spl_token().as_ref(), self.lp_mint().as_ref()], &ata_program()).0
+    }
+    /// Raydium's pool vault for `mint`.
+    pub fn amm_vault(&self, mint: &Address) -> Address { cpmm_pda(&[b"pool_vault", self.amm_pool().as_ref(), mint.as_ref()]) }
+    pub fn observation(&self) -> Address { cpmm_pda(&[b"observation", self.amm_pool().as_ref()]) }
+    pub fn amm_authority(&self) -> Address { cpmm_pda(&[b"vault_and_lp_mint_auth_seed"]) }
+    /// (token_0 mint, token_1 mint) as Raydium orders them.
+    pub fn sorted_mints(&self) -> (Address, Address) {
+        if native_mint().as_ref() < self.mint.as_ref() { (native_mint(), self.mint) } else { (self.mint, native_mint()) }
+    }
+    pub fn mint_supply(&self) -> u64 {
+        u64::from_le_bytes(self.svm.get_account(&self.mint).unwrap().data[36..44].try_into().unwrap())
+    }
+    pub fn spl_mint_supply(&self, mint: &Address) -> u64 {
+        u64::from_le_bytes(self.svm.get_account(mint).unwrap().data[36..44].try_into().unwrap())
+    }
 
     // Instructions
     pub fn ix_initialize_config(&self, cfg: &Cfg) -> Instruction {
@@ -299,12 +382,16 @@ impl Env {
 
     /// Create a launch (N = 1B tokens at 6 decimals, G = `target`, M = 3x, no creator allocation).
     pub fn create_launch(&mut self, target: u64, band_bps: u16) -> Result<(), String> {
+        self.create_launch_vesting(target, band_bps, 0, 0, 0)
+    }
+
+    pub fn create_launch_vesting(&mut self, target: u64, band_bps: u16, alloc_bps: u16, cliff: u64, duration: u64) -> Result<(), String> {
         let mint = Keypair::new();
         self.mint = mint.pubkey();
         self.launch = pda(&[b"launch", self.mint.as_ref()]);
         let data = Enc(disc("create_launch"))
             .str("Glob Test").str("GLOB").str("https://example.com/glob.json")
-            .u64(1_000_000_000 * 1_000_000).u64(target).u32(30_000).u16(0).u64(0).u64(0).u16(band_bps).0;
+            .u64(1_000_000_000 * 1_000_000).u64(target).u32(30_000).u16(alloc_bps).u64(cliff).u64(duration).u16(band_bps).0;
         let ix = Instruction::new_with_bytes(program_id(), &data, vec![
             AccountMeta::new(self.creator.pubkey(), true),
             AccountMeta::new_readonly(self.config(), false),
@@ -313,6 +400,7 @@ impl Env {
             AccountMeta::new(self.quote_vault(), false),
             AccountMeta::new(self.fee_vault(), false),
             AccountMeta::new(self.base_vault(), false),
+            AccountMeta::new_readonly(self.pool_authority(), false),
             AccountMeta::new(self.pool_vault(), false),
             AccountMeta::new(self.vesting_vault(), false),
             AccountMeta::new(self.glob(0), false),
@@ -374,6 +462,93 @@ impl Env {
         ])
     }
 
+    pub fn ix_graduate(&self, payer: &Address) -> Instruction {
+        let (m0, m1) = self.sorted_mints();
+        Instruction::new_with_bytes(program_id(), &disc("graduate"), vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(self.launch, false),
+            AccountMeta::new(self.mint, false),
+            AccountMeta::new(self.quote_vault(), false),
+            AccountMeta::new(self.base_vault(), false),
+            AccountMeta::new(self.pool_vault(), false),
+            AccountMeta::new(self.pool_authority(), false),
+            AccountMeta::new(self.grad_wsol(), false),
+            AccountMeta::new_readonly(native_mint(), false),
+            AccountMeta::new_readonly(amm_config(), false),
+            AccountMeta::new_readonly(self.amm_authority(), false),
+            AccountMeta::new(self.amm_pool(), false),
+            AccountMeta::new(self.lp_mint(), false),
+            AccountMeta::new(self.lp_token(), false),
+            AccountMeta::new(self.amm_vault(&m0), false),
+            AccountMeta::new(self.amm_vault(&m1), false),
+            AccountMeta::new(create_pool_fee_receiver(), false),
+            AccountMeta::new(self.observation(), false),
+            AccountMeta::new_readonly(spl_token(), false),
+            AccountMeta::new_readonly(token_2022(), false),
+            AccountMeta::new_readonly(ata_program(), false),
+            AccountMeta::new_readonly(system_program(), false),
+            AccountMeta::new_readonly(rent_sysvar(), false),
+            AccountMeta::new_readonly(cpmm(), false),
+        ])
+    }
+
+    pub fn ix_claim_vested(&self, creator: &Address) -> Instruction {
+        Instruction::new_with_bytes(program_id(), &disc("claim_vested"), vec![
+            AccountMeta::new(*creator, true),
+            AccountMeta::new(self.launch, false),
+            AccountMeta::new_readonly(self.mint, false),
+            AccountMeta::new(self.vesting_vault(), false),
+            AccountMeta::new(self.ata(creator), false),
+            AccountMeta::new_readonly(token_2022(), false),
+            AccountMeta::new_readonly(ata_program(), false),
+            AccountMeta::new_readonly(system_program(), false),
+        ])
+    }
+
+    /// Raydium `swap_base_input`: sell `amount_in` of the coin from `user`'s token account into a fresh
+    /// wSOL account `out` (created here). Proves the graduated pool is a working Raydium pool.
+    pub fn raydium_sell(&mut self, user: &Keypair, amount_in: u64) -> Result<u64, String> {
+        let out = Keypair::new();
+        let rent = self.svm.minimum_balance_for_rent_exemption(165);
+        let mut create = Enc::default().u32(0).u64(rent).u64(165).0;
+        create.extend(spl_token().as_ref());
+        let create = Instruction::new_with_bytes(system_program(), &create, vec![
+            AccountMeta::new(user.pubkey(), true),
+            AccountMeta::new(out.pubkey(), true),
+        ]);
+        let init = Instruction::new_with_bytes(spl_token(), &Enc::default().u8(18).key(&user.pubkey()).0, vec![
+            AccountMeta::new(out.pubkey(), false),
+            AccountMeta::new_readonly(native_mint(), false),
+        ]);
+        let mut data = sha(&[b"global:swap_base_input"])[..8].to_vec();
+        data.extend(amount_in.to_le_bytes());
+        data.extend(1u64.to_le_bytes());
+        let swap = Instruction::new_with_bytes(cpmm(), &data, vec![
+            AccountMeta::new_readonly(user.pubkey(), true),
+            AccountMeta::new_readonly(self.amm_authority(), false),
+            AccountMeta::new_readonly(amm_config(), false),
+            AccountMeta::new(self.amm_pool(), false),
+            AccountMeta::new(self.ata(&user.pubkey()), false),
+            AccountMeta::new(out.pubkey(), false),
+            AccountMeta::new(self.amm_vault(&self.mint), false),
+            AccountMeta::new(self.amm_vault(&native_mint()), false),
+            AccountMeta::new_readonly(token_2022(), false),
+            AccountMeta::new_readonly(spl_token(), false),
+            AccountMeta::new_readonly(self.mint, false),
+            AccountMeta::new_readonly(native_mint(), false),
+            AccountMeta::new(self.observation(), false),
+        ]);
+        self.send(&[create, init, swap], &[user, &out])?;
+        Ok(self.token_balance(&out.pubkey()))
+    }
+
+    /// Advance the unix clock (Raydium pools open at creation time + 1 second).
+    pub fn add_seconds(&mut self, s: i64) {
+        let mut c = self.svm.get_sysvar::<Clock>();
+        c.unix_timestamp += s;
+        self.svm.set_sysvar(&c);
+    }
+
     pub fn ix_sweep(&self) -> Instruction {
         Instruction::new_with_bytes(program_id(), &disc("sweep_fees"), vec![
             AccountMeta::new_readonly(self.config(), false),
@@ -414,6 +589,9 @@ pub struct Model {
     pub base_vault_initial: u64,
     pub sells_escrowed: u64,
     pub base_paid_out: u64,
+    /// Set by `graduate`: the curve's real reserves have left for the pool.
+    pub graduated: bool,
+    pub base_burned: u64,
 }
 
 impl Model {
@@ -488,7 +666,7 @@ impl Model {
     /// Exact lamports (above rent) the trading vault must hold:
     /// curve real reserves + open buy escrow + seller proceeds owed + buyer refunds owed + rounding dust.
     pub fn expected_trading_vault(&self) -> u64 {
-        let reserves = self.curve.unwrap().quote - self.q0;
+        let reserves = if self.graduated { 0 } else { self.curve.unwrap().quote - self.q0 };
         let escrow: u64 = self.open.values().flatten().filter(|o| o.buy).map(|o| o.amount).sum();
         let mut owed = 0u64;
         for (c, orders) in self.settled.values() {
@@ -510,7 +688,7 @@ impl Model {
 
     /// Exact tokens the curve-sale vault must hold.
     pub fn expected_base_vault(&self) -> u64 {
-        self.base_vault_initial + self.sells_escrowed - self.base_paid_out
+        self.base_vault_initial + self.sells_escrowed - self.base_paid_out - self.base_burned
     }
 }
 

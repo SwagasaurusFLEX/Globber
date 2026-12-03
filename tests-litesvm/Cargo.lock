@@ -1183,6 +1183,7 @@ version = "0.1.0"
 dependencies = [
  "globber-math",
  "litesvm",
+ "solana-account",
  "solana-address 2.7.0",
  "solana-clock 3.2.1",
  "solana-hash",

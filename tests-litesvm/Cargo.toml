@@ -16,6 +16,7 @@ litesvm = "=0.18.2"
 # The independent model of expected balances uses the same pure math crate (no dependencies).
 globber-math = { path = "../crates/globber-math" }
 solana-address = "2.7"
+solana-account = "4.3"
 solana-keypair = "3.1.2"
 solana-signer = "3.0.1"
 solana-transaction = "4.3.0"

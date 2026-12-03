@@ -22,8 +22,12 @@ struct Run {
 
 impl Run {
     fn new(cfg: Cfg, target: u64, band: u16) -> Run {
+        Self::with_vesting(cfg, target, band, 0, 0, 0)
+    }
+
+    fn with_vesting(cfg: Cfg, target: u64, band: u16, alloc_bps: u16, cliff: u64, duration: u64) -> Run {
         let mut env = Env::new(cfg, 8);
-        env.create_launch(target, band).unwrap();
+        env.create_launch_vesting(target, band, alloc_bps, cliff, duration).unwrap();
         let l = env.launch_acc();
         let m = Model {
             q0: l.q0,
@@ -131,6 +135,57 @@ impl Run {
         // opener follows: launch, 8 u64, fee_refund_reserved(u64), 2 u32, 2 u8, 2 u64, 2 u128, 2 u64
         let off = 8 + 32 + 8 * 7 + 4 * 2 + 2 + 8 * 2 + 16 * 2 + 8 * 2;
         solana_address::Address::try_from(&d[off..off + 32]).unwrap()
+    }
+
+    /// Graduate into Raydium and check where every lamport and token went (SPEC 8.2).
+    fn graduate(&mut self) {
+        let l = self.env.launch_acc();
+        let raise = l.curve_quote - l.q0;
+        let keeper = self.keeper.insecure_clone();
+        let k0 = self.env.lamports(&keeper.pubkey());
+        let supply0 = self.env.mint_supply();
+        let fee_rx0 = self.env.lamports(&create_pool_fee_receiver());
+        let ix = self.env.ix_graduate(&keeper.pubkey());
+        self.env.send(&[ix], &[&keeper]).unwrap();
+        let g = self.env.launch_acc();
+        assert_eq!(g.status, 2, "Graduated");
+        assert_eq!(g.amm_pool, self.env.amm_pool());
+        // Every lamport of the raise went into the pool or paid Raydium's create fee and rents.
+        assert_eq!(g.pool_quote_in + g.pool_costs, raise);
+        assert_eq!(self.env.lamports(&create_pool_fee_receiver()), fee_rx0 + 150_000_000, "0.15 SOL create fee");
+        assert!(g.pool_costs < 200_000_000, "costs {} should be the fee plus ~0.04 SOL of rent", g.pool_costs);
+        // The keeper fronted the temporary wSOL account's rent and got it back: it paid only the tx fee.
+        assert_eq!(self.env.lamports(&keeper.pubkey()), k0 - 5_000);
+        assert_eq!(self.env.lamports(&self.env.pool_authority()), 0, "nothing left with the pool creator");
+        assert_eq!(self.env.lamports(&self.env.grad_wsol()), 0, "temporary wSOL account closed");
+        // The pool holds exactly what we put in.
+        assert_eq!(self.env.token_balance(&self.env.amm_vault(&native_mint())), g.pool_quote_in);
+        assert_eq!(self.env.token_balance(&self.env.amm_vault(&self.env.mint)), g.pool_base_in);
+        // It opens at the curve's final spot price: base_in = floor(quote_in * T' / Q').
+        assert_eq!(g.pool_base_in as u128, g.pool_quote_in as u128 * l.curve_base as u128 / l.curve_quote as u128);
+        // Every LP token we received is burned.
+        assert_eq!(self.env.token_balance(&self.env.lp_token()), 0);
+        assert_eq!(self.env.spl_mint_supply(&self.env.lp_mint()), 0, "LP supply after burn");
+        // Burns: unused pool reserve + unsold curve tokens. The reserve's margin is ~0.1% (SPEC 8.3).
+        let unsold = l.curve_base - (l.t0 - l.base_vault_amount);
+        let pool_left = l.pool_reserve_amount - g.pool_base_in;
+        assert_eq!(g.burned_at_graduation, pool_left + unsold);
+        assert_eq!(self.env.token_balance(&self.env.pool_vault()), 0);
+        assert_eq!(self.env.mint_supply(), supply0 - g.burned_at_graduation);
+        // Unused reserve = the 0.1% margin plus the share matching Raydium's costs, which come out of
+        // the raise (the pool gets raise - costs of quote, so it needs that much less base).
+        let share = (g.pool_costs as f64 / raise as f64) + 0.0011;
+        assert!((pool_left as f64) <= l.pool_reserve_amount as f64 * share, "pool reserve leftover {pool_left} too large");
+        self.m.graduated = true;
+        self.m.base_burned += unsold;
+        assert_vaults(&self.env, &self.m, "graduate");
+        // A second graduation is impossible.
+        let ix = self.env.ix_graduate(&keeper.pubkey());
+        assert!(self.env.send(&[ix], &[&keeper]).unwrap_err().contains("NotGraduating"));
+        println!(
+            "graduated: raise {} lamports -> pool {} lamports + {} tokens; costs {}; burned {} tokens (pool reserve {} + unsold {})",
+            raise, g.pool_quote_in, g.pool_base_in, g.pool_costs, g.burned_at_graduation, pool_left, unsold
+        );
     }
 
     fn sweep(&mut self) {
@@ -241,6 +296,22 @@ fn full_launch_vault_invariants() {
     r.sweep();
     assert_eq!(r.env.launch_acc().fees_reserved, 0, "every reserved fee is refunded or released once all claims are done");
     println!("graduated after {rounds} random rounds; trading vault dust = {} lamports", r.m.quote_dust);
+
+    // Graduate into Raydium. Afterwards the trading vault holds only rounding dust.
+    r.graduate();
+    assert_eq!(r.env.rent_free(&r.env.quote_vault()), r.m.quote_dust);
+
+    // The pool is a real Raydium pool: a holder sells into it.
+    r.env.add_seconds(5);
+    let seller = (0..7).max_by_key(|u| r.holdings.get(u).copied().unwrap_or(0)).unwrap();
+    let amount = r.holdings[&seller] / 10;
+    let u = r.env.users[seller].insecure_clone();
+    let got = r.env.raydium_sell(&u, amount).unwrap();
+    let g = r.env.launch_acc();
+    // Constant product: about amount * quote_in / (base_in + amount), minus the 0.25% fee.
+    let ideal = amount as u128 * g.pool_quote_in as u128 / (g.pool_base_in as u128 + amount as u128);
+    assert!(got as u128 <= ideal && got as u128 * 1000 >= ideal * 996, "got {got}, ideal {ideal}");
+    println!("sold {amount} tokens on Raydium for {got} lamports");
 }
 
 #[test]
@@ -258,9 +329,79 @@ fn graduation_glob_refunds_and_fee_refunds() {
     assert!(g.buy_eff < g.buy_total);
     assert!(g.fee_refund_reserved > 0);
     assert_eq!(r.env.launch_acc().status, 1);
+    // Graduate before anyone claims: claims (fills and refunds) keep working afterwards.
+    r.graduate();
     r.claim_all();
     r.sweep();
     assert_eq!(r.env.launch_acc().fees_reserved, 0);
+}
+
+#[test]
+fn graduate_only_when_graduating() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let k = r.keeper.insecure_clone();
+    let ix = r.env.ix_graduate(&k.pubkey());
+    assert!(r.env.send(&[ix], &[&k]).unwrap_err().contains("NotGraduating"));
+    // A fake "Raydium" program cannot be substituted.
+    let open = r.env.launch_acc().current_open_slot;
+    r.env.goto(open + 1);
+    r.place(0, true, 100 * SOL, None).unwrap();
+    r.env.goto(open + 30);
+    r.settle().unwrap();
+    let mut ix = r.env.ix_graduate(&k.pubkey());
+    let n = ix.accounts.len();
+    ix.accounts[n - 1].pubkey = system_program();
+    assert!(r.env.send(&[ix], &[&k]).is_err());
+    let mut ix = r.env.ix_graduate(&k.pubkey());
+    ix.accounts[9].pubkey = r.env.amm_pool(); // wrong AmmConfig
+    assert!(r.env.send(&[ix], &[&k]).is_err());
+    r.graduate();
+}
+
+#[test]
+fn creator_vesting_after_graduation() {
+    // 10% creator allocation, cliff 100 slots, then linear over 1000 slots (SPEC 10).
+    let mut r = Run::with_vesting(Cfg::default(), 10 * SOL, 0, 1_000, 100, 1_000);
+    let creator = r.env.creator.insecure_clone();
+    let alloc = r.env.launch_acc().creator_alloc;
+    assert_eq!(alloc, 100_000_000 * 1_000_000);
+    assert_eq!(r.env.token_balance(&r.env.vesting_vault()), alloc);
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NotGraduated"));
+
+    let open = r.env.launch_acc().current_open_slot;
+    r.env.goto(open + 1);
+    r.place(0, true, 15 * SOL, None).unwrap();
+    r.env.goto(open + 30);
+    r.settle().unwrap();
+    r.graduate();
+    let gs = r.env.launch_acc().graduated_slot;
+    let ata = r.env.ata(&creator.pubkey());
+
+    r.env.goto(gs + 50); // inside the cliff
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NothingVested"));
+
+    r.env.goto(gs + 100 + 250); // a quarter of the way through
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    r.env.send(&[ix], &[&creator]).unwrap();
+    assert_eq!(r.env.token_balance(&ata), alloc / 4);
+
+    // Someone else cannot claim it.
+    let stranger = r.env.users[3].insecure_clone();
+    let mut ix = r.env.ix_claim_vested(&stranger.pubkey());
+    ix.accounts[4].pubkey = r.env.ata(&stranger.pubkey());
+    assert!(r.env.send(&[ix], &[&stranger]).is_err());
+
+    r.env.goto(gs + 100 + 1_000 + 7); // fully vested
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    r.env.send(&[ix], &[&creator]).unwrap();
+    assert_eq!(r.env.token_balance(&ata), alloc);
+    assert_eq!(r.env.token_balance(&r.env.vesting_vault()), 0);
+    assert_eq!(r.env.launch_acc().creator_claimed, alloc);
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NothingVested"));
+    r.claim_all();
 }
 
 #[test]

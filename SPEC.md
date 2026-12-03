@@ -953,7 +953,16 @@ Small calls made while writing v0.2, open to override:
    - An independent model, built only from the orders the sim saw confirmed, matched the chain exactly on 13 checks:
      final curve, every wallet's tokens, trading-vault dust (22 lamports), fee vault, Raydium vaults, LP burn, fee
      sweep and creator vesting.
-   - Devnet: not yet. It needs devnet SOL and a `--features devnet` build.
+   - **Devnet: deployed and passed (2026-12-03).**
+     - Program `BoDkFk8p1crfAc43ZFdfvH7Xp1bqW37TG4wsEBg4MPM7`. Its upgrade authority is the devnet wallet in `keys/`.
+     - Built with `cargo build-sbf --arch v3 --features devnet`. Devnet refuses new SBPFv0 deployments; SBPFv3 is
+       active on devnet and on mainnet. All 11 LiteSVM tests pass on the v3 build. **Always build with `--arch v3`.**
+     - Sim with 8 wallets and a 2 SOL target: 30 orders over 11 globs, graduated into Raydium's devnet CPMM. Pool
+       `Fm53J3xt7rzVAD52XJM7m659PHBre16yJDeEF6KZaidi`: 1.834 SOL plus 318.8M tokens.
+     - All 13 exact checks passed. Raydium's costs on devnet were 0.166 SOL, because devnet rent is lower.
+     - **Finding:** 70 of 100 sent orders were rejected as stale. Over the public RPC, the round trip often outlasts
+       a 2–6 slot glob. Rejected orders cost nothing, because they fail preflight, but a real client must retry
+       into the next glob automatically. The glob length should be tuned with real client latency in mind.
 6. Later: minimal web UI.
 
 **Devnet wallet.** A devnet-only keypair lives in `~/globber/keys/` (gitignored, never committed). See

@@ -9,7 +9,7 @@
 //!   - the trading vault (only rounding dust left after graduation) and the fee vault,
 //!   - the Raydium pool's two vaults, the burned LP, the fee sweep and the creator's vesting.
 //!
-//! Usage: sim [--config PATH] [--state DIR] [--users N] [--target-sol G] [--fund-sol F] [--seed S]
+//! Usage: sim [--config PATH] [--state DIR] [--users N] [--target-sol G] [--fund-sol F | --fund-milli M] [--seed S]
 //!            [--max-buy-milli M]  (largest buy, in thousandths of a SOL; default 1000)
 //!            [--allow-devnet]
 //! Wallets and the mint keypair are saved under --state so any SOL left in them can be recovered.
@@ -92,7 +92,7 @@ fn main() {
     let config = arg("--config").unwrap_or_else(default_config);
     let n_users = num("--users", 20) as usize;
     let target = num("--target-sol", 85) * SOL;
-    let fund = num("--fund-sol", 40) * SOL;
+    let fund = num("--fund-milli", num("--fund-sol", 40) * 1000) * (SOL / 1000); // per-wallet funding
     // Buys are 0.05 SOL .. this; small enough that the launch spans many globs.
     let max_buy = num("--max-buy-milli", 1_000) * (SOL / 1000);
     let mut rng = Rng(num("--seed", 0x9e3779b97f4a7c15) | 1);
@@ -148,7 +148,7 @@ fn main() {
             send(&rpc, &wallet, &ixs, &[]).expect("funding wallets");
         }
     }
-    println!("{n_users} wallets funded to {} SOL each (keys in {state})", fund / SOL);
+    println!("{n_users} wallets funded to {} SOL each (keys in {state})", fund as f64 / 1e9);
 
     // ── launch: 1B supply, 3x curve, 5% creator allocation (cliff 20 slots, then 100 slots linear) ──
     let mint_kp = Keypair::new();

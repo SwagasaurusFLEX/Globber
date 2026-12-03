@@ -3,6 +3,7 @@
 #   - globber, upgradeable, with the localnet wallet as upgrade authority (initialize_config checks it)
 #   - the real Raydium CPMM program plus its config-0, fee-receiver and native-mint accounts
 #     (read-only mainnet snapshots in tests-litesvm/fixtures)
+# Build first with: (cd programs/globber && cargo build-sbf --arch v3)
 # Localnet keys live in keys/localnet/ (gitignored, throwaway). Ledger: test-ledger/ (gitignored).
 # Never touches ~/.config/solana or any real cluster.
 set -euo pipefail

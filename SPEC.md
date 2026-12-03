@@ -762,7 +762,8 @@ can't pay through the system program, so Globber uses the **pool authority** PDA
 1. Require status = Graduating. The graduation glob is settled.
 2. Raise R = Q' − Q0. Raydium's costs are computed exactly from its account sizes: the AmmConfig's create fee
    (0.15 SOL) plus rent for the pool state, observation account, LP mint, LP token account and the two pool vaults.
-   That is **180,769,560 lamports (about 0.181 SOL)** at current rent. quote_in = R − costs. The costs come out of the
+   That is **192,156,720 lamports (about 0.192 SOL)** at mainnet's current rent (measured on a local validator). LiteSVM
+   uses a lower rent rate and shows 0.181 SOL. The program reads rent on-chain, so it is exact on any cluster. quote_in = R − costs. The costs come out of the
    raise, as on pump.fun and LaunchLab.
 3. Move R from the trading vault to the pool authority. It wraps quote_in into a temporary wSOL account
    (`["grad_wsol", launch]`, rent fronted by the caller) and keeps `costs` to pay Raydium.
@@ -783,8 +784,9 @@ can't pay through the system program, so Globber uses the **pool authority** PDA
 10. Claims from earlier globs and the graduation glob still work, before or after `graduate`, in any order.
 
 The Raydium program ID and AmmConfig are compile-time constants, not admin config, so no admin key can redirect a
-graduation. Build with the `devnet` feature for the devnet IDs. **Tested** in LiteSVM against the real program dumped
-from mainnet. An 85 SOL raise put 84.819 SOL plus 365.1M tokens into the pool. A holder then sold into that pool
+graduation. Build with the `devnet` feature for the devnet IDs. **Tested** in LiteSVM and on a local validator against
+the real program dumped from mainnet. On the local validator an 85 SOL raise put 84.808 SOL plus 346.8M tokens into the
+pool. A holder then sold into that pool
 through Raydium's own `swap_base_input` and got the constant-product amount minus Raydium's 0.25% fee.
 
 ### 8.3 Vault funding at creation
@@ -805,7 +807,7 @@ G, so it needs that much less base. Measured in tests:
 
 | Target G | Unused reserve burned | Share of total supply |
 |---|---|---|
-| 85 SOL | 1.144M tokens (0.31% of the reserve) | 0.11% |
+| 85 SOL | about 1.13M tokens (0.31% of the reserve) | 0.11% |
 | 10 SOL | 6.3M–7.0M tokens (about 1.9% of the reserve) | about 0.65% |
 
 The unsold curve-sale part is a few base units at most. That is stated publicly.
@@ -943,6 +945,15 @@ Small calls made while writing v0.2, open to override:
    - A holder then trades on the new pool through Raydium.
    - A deliberate bug that burned only half the LP tokens failed 4 tests.
 5. Devnet deploy plus a many-user simulation script.
+   - **Localnet: passed.** `scripts/localnet.sh` starts a local validator with globber plus the real Raydium program
+     and accounts. The claim-keeper runs as its own process. `keeper/src/bin/sim.rs` creates a launch with a vested 5%
+     creator allocation, and 20 wallets trade it until it graduates: 371 orders (72 of them sells) over 52 globs, in
+     137 seconds.
+   - The keeper graduated the launch and delivered every order within 3 seconds of the last one.
+   - An independent model, built only from the orders the sim saw confirmed, matched the chain exactly on 13 checks:
+     final curve, every wallet's tokens, trading-vault dust (22 lamports), fee vault, Raydium vaults, LP burn, fee
+     sweep and creator vesting.
+   - Devnet: not yet. It needs devnet SOL and a `--features devnet` build.
 6. Later: minimal web UI.
 
 **Devnet wallet.** A devnet-only keypair lives in `~/globber/keys/` (gitignored, never committed). See

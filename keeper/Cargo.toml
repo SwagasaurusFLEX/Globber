@@ -20,3 +20,5 @@ solana-message = "4"
 solana-instruction = "3"
 solana-pubkey = "4"
 solana-sha256-hasher = { version = "3", features = ["sha2"] }
+# Independent model for the simulation's exact checks (pure math, no dependencies).
+globber-math = { path = "../crates/globber-math" }

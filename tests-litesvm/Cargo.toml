@@ -1,0 +1,15 @@
+[package]
+name = "globber-litesvm-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Integration tests: loads target/deploy/globber.so into LiteSVM. Its own workspace, so its Solana 4.x crates never touch the program's lockfile."
+
+# Separate workspace root on purpose (see description).
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+litesvm = "=0.18.2"

@@ -89,7 +89,7 @@ pub struct Graduate<'info> {
 pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
     let a = &mut *ctx.accounts;
     require!(a.launch.status == LaunchStatus::Graduating, GlobberError::NotGraduating);
-    require!(a.launch.current_settled, GlobberError::NotGraduating);
+    require!(!a.launch.open_live, GlobberError::NotGraduating);
     let launch_key = a.launch.key();
     let mint_key = a.launch.mint;
 

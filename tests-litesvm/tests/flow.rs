@@ -1,4 +1,4 @@
-//! End-to-end tests of the compiled program in LiteSVM.
+//! End-to-end tests of the compiled program in LiteSVM (SPEC v0.3: orders join whatever glob is open).
 //!
 //! The central one, `full_launch_vault_invariants`, asserts after EVERY transaction that:
 //!   - the trading vault exactly equals curve reserves + open buy escrow + seller proceeds owed
@@ -9,6 +9,7 @@
 mod common;
 use common::*;
 use globber_math::{ClearParams, Curve};
+use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ struct Run {
     m: Model,
     keeper: Keypair,
     holdings: HashMap<usize, u64>,
+    next_nonce: u64,
 }
 
 impl Run {
@@ -39,102 +41,146 @@ impl Run {
         };
         let keeper = Keypair::new();
         env.svm.airdrop(&keeper.pubkey(), 10 * SOL).unwrap();
-        let r = Run { env, m, keeper, holdings: HashMap::new() };
+        let r = Run { env, m, keeper, holdings: HashMap::new(), next_nonce: 1 };
         assert_vaults(&r.env, &r.m, "create_launch");
         r
     }
 
-    /// Bring the model in line with any glob the program settled during the last transaction.
+    fn open_slot(&self) -> u64 {
+        self.env.launch_acc().open_slot
+    }
+
+    /// Bring the model in line with any glob the program closed during the last transaction, and check
+    /// the program's result (pending or recorded) against the model's own clearing.
     fn sync(&mut self) {
+        let l = self.env.launch_acc();
         let open: Vec<u64> = self.m.open.keys().copied().collect();
         for id in open {
-            if let Some(g) = self.env.glob_acc(id) {
-                if g.settled {
-                    if let Some(c) = self.m.settle(id) {
-                        assert_eq!((g.price_num, g.price_den), (c.price_num, c.price_den), "price mismatch glob {id}");
-                        assert_eq!((g.buy_eff, g.sell_eff), (c.buy_eff, c.sell_eff));
-                    }
-                }
+            let closed = id < l.open_glob_id || (id == l.open_glob_id && !l.open_live);
+            if !closed {
+                continue;
             }
+            let got = if l.pending_live && l.pending.glob_id == id { Some(l.pending.clone()) } else { self.env.glob_acc(id) };
+            let g = got.unwrap_or_else(|| panic!("glob {id} closed but neither pending nor recorded"));
+            let c = self.m.settle(id).expect("non-empty glob");
+            assert_eq!((g.price_num, g.price_den), (c.price_num, c.price_den), "price mismatch glob {id}");
+            assert_eq!((g.buy_eff, g.sell_eff), (c.buy_eff, c.sell_eff));
         }
     }
 
-    /// Place an order into whichever glob is open, opening the next one if needed.
+    /// Place an order (no limit, no deadline, no inline recording). Returns the glob it joined.
     fn place(&mut self, user: usize, buy: bool, amount: u64, limit: Option<(u64, u64)>) -> Result<u64, String> {
-        let l = self.env.launch_acc();
-        let u = self.env.users[user].insecure_clone();
-        let side = if buy { Side::Buy } else { Side::Sell };
-        let attempts: Vec<(u64, bool)> = if l.current_settled {
-            vec![(l.current_glob_id + 1, false)]
-        } else {
-            vec![(l.current_glob_id, false), (l.current_glob_id + 1, true)]
-        };
-        let mut last = String::new();
-        for (gid, prev) in attempts {
-            let ix = self.env.ix_place(&u.pubkey(), gid, &side, amount, limit, prev);
-            match self.env.send(&[ix], &[&u]) {
-                Ok(()) => {
-                    self.sync();
-                    self.m.place(gid, user, buy, amount);
-                    if !buy {
-                        *self.holdings.get_mut(&user).unwrap() -= amount;
-                    }
-                    assert_vaults(&self.env, &self.m, &format!("place user {user} glob {gid}"));
-                    return Ok(gid);
-                }
-                Err(e) if e.contains("StaleGlob") => last = e,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(last)
+        self.place_with(user, buy, amount, limit, None, None).map(|(g, _)| g)
     }
 
+    /// Place an order with every option. Returns (glob joined, nonce).
+    fn place_with(
+        &mut self,
+        user: usize,
+        buy: bool,
+        amount: u64,
+        limit: Option<(u64, u64)>,
+        deadline: Option<u64>,
+        record: Option<u64>,
+    ) -> Result<(u64, u64), String> {
+        let u = self.env.users[user].insecure_clone();
+        let nonce = self.next_nonce;
+        self.next_nonce += 1;
+        let side = if buy { Side::Buy } else { Side::Sell };
+        let ix = self.env.ix_place(&u.pubkey(), nonce, &side, amount, limit, deadline, record);
+        self.env.send(&[ix], &[&u])?;
+        self.sync();
+        let (gid, n) = self.env.order_acc(&u.pubkey(), nonce).expect("order account");
+        assert_eq!(n, nonce);
+        assert_eq!(gid, self.env.launch_acc().open_glob_id, "an order always joins the open glob");
+        self.m.place(gid, user, nonce, buy, amount);
+        if !buy {
+            *self.holdings.get_mut(&user).unwrap() -= amount;
+        }
+        assert_vaults(&self.env, &self.m, &format!("place user {user} glob {gid}"));
+        Ok((gid, nonce))
+    }
+
+    /// One `record_glob` by the keeper: the pending glob if any, else the open one.
     fn settle(&mut self) -> Result<(), String> {
-        let id = self.env.launch_acc().current_glob_id;
-        let ix = self.env.ix_settle(id);
+        let l = self.env.launch_acc();
+        let id = if l.pending_live { l.pending.glob_id } else { l.open_glob_id };
+        let ix = self.env.ix_record(&self.keeper.pubkey(), id);
         let k = self.keeper.insecure_clone();
         self.env.send(&[ix], &[&k])?;
         self.sync();
-        assert_vaults(&self.env, &self.m, &format!("settle glob {id}"));
+        assert!(self.env.glob_acc(id).is_some(), "glob {id} recorded");
+        assert_vaults(&self.env, &self.m, &format!("record glob {id}"));
         Ok(())
     }
 
-    /// The keeper delivers every settled order. Checks each owner receives exactly what the model says.
+    /// Record until nothing is pending and the open glob (if closed by now) is recorded too.
+    fn flush(&mut self) {
+        loop {
+            let l = self.env.launch_acc();
+            if l.pending_live {
+                self.settle().unwrap();
+                continue;
+            }
+            if l.open_live {
+                match self.settle() {
+                    Ok(()) => continue,
+                    Err(e) if e.contains("GlobStillOpen") => {}
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            break;
+        }
+    }
+
+    fn recorder_of(&self, gid: u64) -> Address {
+        self.env.glob_acc(gid).unwrap().recorder
+    }
+
+    /// The keeper delivers every closed order (recording its glob first if needed). Checks each owner
+    /// receives exactly what the model says, and the recorder gets the glob's rent back at the end.
     fn claim_all(&mut self) {
-        let globs: Vec<(u64, Vec<usize>)> =
-            self.m.settled.iter().map(|(id, (_, os))| (*id, os.iter().map(|o| o.user).collect())).collect();
-        for (gid, users) in globs {
-            let opener = self.opener_of(gid);
-            for user in users {
+        let globs: Vec<(u64, Vec<(usize, u64)>)> =
+            self.m.settled.iter().map(|(id, (_, os))| (*id, os.iter().map(|o| (o.user, o.nonce)).collect())).collect();
+        for (gid, orders) in globs {
+            if self.env.glob_acc(gid).is_none() {
+                let l = self.env.launch_acc();
+                assert!(l.pending_live && l.pending.glob_id == gid, "glob {gid} closed but not pending or recorded");
+                self.settle().unwrap();
+            }
+            let recorder = self.recorder_of(gid);
+            let glob_rent = self.env.lamports(&self.env.glob(gid));
+            let rec0 = self.env.lamports(&recorder);
+            let mut recorder_gets = 0u64;
+            for (user, nonce) in orders {
                 let owner = self.env.users[user].pubkey();
                 let ata = self.env.ata(&owner);
                 let (lam0, tok0) = (self.env.lamports(&owner), self.env.token_balance(&ata));
-                let order_rent = self.env.lamports(&self.env.order(gid, &owner));
-                let ix = self.env.ix_claim(&self.keeper.pubkey(), &owner, gid, &opener);
+                let order_rent = self.env.lamports(&self.env.order(&owner, nonce));
+                let ix = self.env.ix_claim(&self.keeper.pubkey(), &owner, nonce, gid, &recorder);
                 let k = self.keeper.insecure_clone();
-                let opener_is_owner = opener == owner;
-                let glob_rent = self.env.lamports(&self.env.glob(gid));
                 self.env.send(&[ix], &[&k]).unwrap();
                 let last = self.m.settled.get(&gid).map(|(_, os)| os.len() == 1).unwrap();
-                let (tokens, lamports) = self.m.claim(gid, user);
+                let (tokens, lamports) = self.m.claim(gid, nonce);
                 *self.holdings.entry(user).or_default() += tokens;
                 let mut expect_lam = lam0 + lamports + order_rent;
-                if last && opener_is_owner {
-                    expect_lam += glob_rent;
+                if owner == recorder {
+                    recorder_gets += lamports + order_rent;
+                    if last {
+                        expect_lam += glob_rent;
+                    }
                 }
                 assert_eq!(self.env.lamports(&owner), expect_lam, "owner lamports, glob {gid} user {user}");
                 assert_eq!(self.env.token_balance(&ata), tok0 + tokens, "owner tokens, glob {gid} user {user}");
                 assert_vaults(&self.env, &self.m, &format!("claim glob {gid} user {user}"));
             }
             assert!(self.env.glob_acc(gid).is_none(), "glob {gid} should close after its last claim");
+            // The recorder got the glob's rent back (the keeper as recorder pays no fee here: payer = keeper
+            // is only charged by LiteSVM's fee, which is collected from the fee payer, already counted).
+            if recorder != self.keeper.pubkey() {
+                assert_eq!(self.env.lamports(&recorder), rec0 + recorder_gets + glob_rent, "recorder refund, glob {gid}");
+            }
         }
-    }
-
-    fn opener_of(&self, gid: u64) -> solana_address::Address {
-        let d = self.env.svm.get_account(&self.env.glob(gid)).unwrap().data;
-        // opener follows: launch, 8 u64, fee_refund_reserved(u64), 2 u32, 2 u8, 2 u64, 2 u128, 2 u64
-        let off = 8 + 32 + 8 * 7 + 4 * 2 + 2 + 8 * 2 + 16 * 2 + 8 * 2;
-        solana_address::Address::try_from(&d[off..off + 32]).unwrap()
     }
 
     /// Graduate into Raydium and check where every lamport and token went (SPEC 8.2).
@@ -217,30 +263,23 @@ impl Rng {
 #[test]
 fn full_launch_vault_invariants() {
     let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
-    let open = r.env.launch_acc().current_open_slot; // opening glob: closes at open + 24
+    let open = r.open_slot(); // opening glob: closes at open + 24 (threshold MAX)
 
-    // Opening glob: three buys. The creator gets no edge: there is no order in create_launch.
+    // Opening glob: four buys. The creator gets no edge: there is no order in create_launch.
     r.env.goto(open + 1);
     r.place(0, true, SOL, None).unwrap();
     r.place(1, true, 2 * SOL, None).unwrap();
     r.place(2, true, 3 * SOL, None).unwrap();
-    r.place(2, true, SOL, None).unwrap(); // top-up of the same order
+    assert_eq!(r.place(2, true, SOL, None).unwrap(), 0); // a second order by the same user, same glob
 
-    // A future glob id is rejected while glob 0 is open.
-    let u3 = r.env.users[3].insecure_clone();
-    let ix = r.env.ix_place(&u3.pubkey(), 1, &Side::Buy, SOL, None, true);
-    assert!(r.env.send(&[ix], &[&u3]).unwrap_err().contains("StaleGlob"));
-
-    // After the opening glob closes, a stale tag for glob 0 is rejected...
+    // After the opening glob closes, the next order closes it (and that sticks) and opens glob 1.
     r.env.goto(open + 30);
-    let ix = r.env.ix_place(&u3.pubkey(), 0, &Side::Buy, SOL, None, false);
-    assert!(r.env.send(&[ix], &[&u3]).unwrap_err().contains("StaleGlob"));
-    // ...and the next order settles glob 0 lazily and opens glob 1.
     assert_eq!(r.place(3, true, SOL, None).unwrap(), 1);
-    assert!(r.env.glob_acc(0).unwrap().settled);
+    let l = r.env.launch_acc();
+    assert!(l.pending_live && l.pending.glob_id == 0 && l.pending.order_count == 4);
     r.claim_all();
 
-    // Glob 1: user 0 sells half, user 4 buys. The keeper settles it after it closes.
+    // Glob 1: user 0 sells half, user 4 buys. The keeper records it after it closes.
     let half = r.holdings[&0] / 2;
     r.place(0, false, half, None).unwrap();
     r.place(4, true, 5 * SOL, None).unwrap();
@@ -256,7 +295,7 @@ fn full_launch_vault_invariants() {
     while r.env.launch_acc().status == 0 {
         rounds += 1;
         assert!(rounds < 3_000, "never graduated");
-        r.env.goto(r.env.slot() + 3);
+        r.env.goto(r.env.slot() + rng.range(1, 4));
         for _ in 0..rng.range(1, 4) {
             let user = rng.range(0, 6) as usize;
             let held = r.holdings.get(&user).copied().unwrap_or(0);
@@ -267,30 +306,33 @@ fn full_launch_vault_invariants() {
             };
             match res {
                 Ok(_) => {}
-                Err(e) if e.contains("NotCurvePhase") || e.contains("SideMismatch") || e.contains("OrderTooSmall") => {}
+                Err(e) if e.contains("NotCurvePhase") || e.contains("OrderTooSmall") => {}
                 Err(e) => panic!("unexpected: {e}"),
             }
             if r.env.launch_acc().status != 0 {
                 break;
             }
         }
-        let l = r.env.launch_acc();
-        if !l.current_settled {
+        // Sometimes the keeper is slow: orders keep landing and closing globs on their own.
+        if rng.next() % 3 != 0 {
             r.env.goto(r.env.slot() + 3);
-            r.settle().unwrap();
+            r.flush();
+            r.claim_all();
         }
-        r.claim_all();
         if rounds % 7 == 0 && r.env.launch_acc().fees_accrued > 0 {
             r.sweep();
         }
     }
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
 
     // Graduating: lands exactly on the target, no new orders, claims (with refunds) still work.
     let l = r.env.launch_acc();
     assert_eq!(l.status, 1);
+    assert!(!l.open_live && !l.pending_live);
     assert_eq!(l.curve_quote, l.graduation_quote, "graduation glob must land exactly on the target");
     let u5 = r.env.users[5].insecure_clone();
-    let ix = r.env.ix_place(&u5.pubkey(), l.current_glob_id + 1, &Side::Buy, SOL, None, false);
+    let ix = r.env.ix_place(&u5.pubkey(), 999_999, &Side::Buy, SOL, None, None, None);
     assert!(r.env.send(&[ix], &[&u5]).unwrap_err().contains("NotCurvePhase"));
     r.claim_all();
     r.sweep();
@@ -314,11 +356,210 @@ fn full_launch_vault_invariants() {
     println!("sold {amount} tokens on Raydium for {got} lamports");
 }
 
+// ───────────── SPEC 14.9: orders never go stale ─────────────
+
+#[test]
+fn late_order_joins_the_next_glob_and_the_close_sticks() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 2 * SOL, None).unwrap();
+    let curve0 = r.env.launch_acc().curve_quote;
+    // Long after glob 0 closed, and nobody has touched it: a "late" order lands.
+    r.env.goto(open + 60);
+    assert_eq!(r.place(1, true, SOL, None).unwrap(), 1);
+    let l = r.env.launch_acc();
+    assert!(l.pending_live && l.pending.glob_id == 0, "glob 0 closed for good");
+    assert!(l.curve_quote > curve0, "the curve moved at the close, inside the order's transaction");
+    assert_eq!((l.open_glob_id, l.open_slot, l.open_order_count), (1, open + 60, 1));
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
+    r.claim_all();
+}
+
+#[test]
+fn occupied_pending_slot_extends_the_open_glob() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 2 * SOL, None).unwrap();
+    r.env.goto(open + 30);
+    assert_eq!(r.place(1, true, SOL, None).unwrap(), 1); // glob 0 -> pending, not recorded
+    // Glob 1 is long past its max length, but glob 0 still occupies the pending slot (keeper down).
+    r.env.goto(open + 50);
+    assert_eq!(r.place(2, true, SOL, None).unwrap(), 1, "joins glob 1, which simply runs long");
+    let l = r.env.launch_acc();
+    assert!(l.open_live && l.pending.glob_id == 0 && l.open_order_count == 2);
+    // Recording glob 0 frees the slot; the same instruction closes glob 1 (at its own rule's slot).
+    r.settle().unwrap();
+    let l = r.env.launch_acc();
+    assert!(l.pending_live && l.pending.glob_id == 1 && !l.open_live);
+    assert_eq!(l.pending.close_slot, open + 31, "close slot = the rule's slot (normal glob closes at open + 1)");
+    assert_eq!(l.pending.order_count, 2);
+    r.flush();
+    r.claim_all();
+}
+
+#[test]
+fn inline_recording_and_wrong_accounts_are_ignored() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 2 * SOL, None).unwrap();
+    r.place(1, true, SOL, None).unwrap();
+    r.env.goto(open + 30);
+    // A wrong glob account (a future id) is ignored: the order still lands, nothing is recorded.
+    r.place_with(2, true, SOL, None, None, Some(7)).unwrap();
+    assert!(r.env.launch_acc().pending_live);
+    assert!(r.env.glob_acc(7).is_none() && r.env.glob_acc(0).is_none());
+    // The right one: the order records glob 0 itself; user 3 fronts the rent and is the recorder.
+    let u3 = r.env.users[3].pubkey();
+    r.place_with(3, true, SOL, None, None, Some(0)).unwrap();
+    assert!(!r.env.launch_acc().pending_live);
+    assert_eq!(r.recorder_of(0), u3);
+    // A record account that is already recorded is ignored too.
+    r.place_with(4, true, SOL, None, None, Some(0)).unwrap();
+    // claim_all checks user 3 gets the glob's rent back when the last order of glob 0 is delivered.
+    r.claim_all();
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
+    r.claim_all();
+}
+
+#[test]
+fn prefunded_glob_address_cannot_block_recording() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 2 * SOL, None).unwrap();
+    // Griefing attempt: send lamports to glob 0's address before it is created.
+    // (The smallest transfer the runtime accepts to an empty address is its rent-exempt minimum.)
+    let g0 = r.env.glob(0);
+    let min = r.env.svm.minimum_balance_for_rent_exemption(0);
+    r.env.svm.airdrop(&g0, min).unwrap();
+    r.env.goto(open + 30);
+    r.settle().unwrap();
+    r.claim_all();
+}
+
+#[test]
+fn same_nonce_retry_cannot_double_place() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    let (_, nonce) = r.place_with(0, true, 2 * SOL, None, None, None).unwrap();
+    let u = r.env.users[0].insecure_clone();
+    let ix = r.env.ix_place(&u.pubkey(), nonce, &Side::Buy, 2 * SOL, None, None, None);
+    let e = r.env.send(&[ix], &[&u]).unwrap_err();
+    assert!(e.contains("already in use"), "{e}");
+    assert_vaults(&r.env, &r.m, "retry"); // escrow taken once
+    assert_eq!(r.env.launch_acc().open_order_count, 1);
+}
+
+#[test]
+fn failed_orders_leave_nothing_behind() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 20 * SOL, None).unwrap();
+    let u = r.env.users[1].insecure_clone();
+    let l = r.env.launch_acc();
+    // Limit below the glob's price: rejected, and no order account exists afterwards.
+    let ix = r.env.ix_place(&u.pubkey(), 500, &Side::Buy, SOL, Some((l.q0, l.t0)), None, None);
+    assert!(r.env.send(&[ix], &[&u]).unwrap_err().contains("LimitExceeded"));
+    assert!(r.env.order_acc(&u.pubkey(), 500).is_none());
+    // Deadline already passed: rejected before anything else.
+    let ix = r.env.ix_place(&u.pubkey(), 501, &Side::Buy, SOL, None, Some(r.env.slot() - 1), None);
+    assert!(r.env.send(&[ix], &[&u]).unwrap_err().contains("DeadlinePassed"));
+    assert!(r.env.order_acc(&u.pubkey(), 501).is_none());
+    assert_vaults(&r.env, &r.m, "after failed orders");
+    // A deadline in the future is fine.
+    let d = r.env.slot() + 150;
+    r.place_with(1, true, SOL, None, Some(d), None).unwrap();
+}
+
+#[test]
+fn same_user_can_buy_and_sell_in_one_glob() {
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 3 * SOL, None).unwrap();
+    r.env.goto(open + 30);
+    r.place(1, true, SOL, None).unwrap();
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
+    r.claim_all();
+    // Glob 2: user 0 buys twice and sells once, all in the same glob. Each order fills on its own.
+    let held = r.holdings[&0];
+    let (g1, _) = r.place_with(0, true, SOL, None, None, None).unwrap();
+    let (g2, _) = r.place_with(0, false, held / 3, None, None, None).unwrap();
+    let (g3, _) = r.place_with(0, true, 2 * SOL, None, None, None).unwrap();
+    assert!(g1 == g2 && g2 == g3);
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
+    r.claim_all();
+}
+
+#[test]
+fn claim_plus_order_in_one_transaction() {
+    // SPEC 5.1 fallback with the keeper down: one transaction records the closed glob (inline),
+    // places a new order, and delivers the previous one.
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    let (_, n0) = r.place_with(0, true, 2 * SOL, None, None, None).unwrap();
+    r.env.goto(open + 30);
+    let u = r.env.users[0].insecure_clone();
+    let place = r.env.ix_place(&u.pubkey(), 77, &Side::Buy, SOL, None, None, Some(0));
+    let claim = r.env.ix_claim(&u.pubkey(), &u.pubkey(), n0, 0, &u.pubkey());
+    r.env.send(&[place, claim], &[&u]).unwrap();
+    assert!(r.env.token_balance(&r.env.ata(&u.pubkey())) > 0);
+    assert_eq!(r.env.launch_acc().open_glob_id, 1);
+    assert!(r.env.glob_acc(0).is_none(), "glob 0 recorded and already fully delivered");
+}
+
+#[test]
+fn compute_units() {
+    // Every instruction must stay far below the 1.4M CU transaction cap; place_order also bounds
+    // how many orders one launch can take per block (SPEC T7).
+    let cfg = Cfg { opening_threshold: 0x0444_4444_4444_4444, ..Cfg::default() }; // 1/60: long opening glob
+    let mut r = Run::new(cfg, 85 * SOL, 0);
+    let open = r.open_slot();
+    let u0 = r.env.users[0].insecure_clone();
+    let u1 = r.env.users[1].insecure_clone();
+    r.env.goto(open + 1);
+    let ix = r.env.ix_place(&u0.pubkey(), 1, &Side::Buy, SOL, None, None, None);
+    let first = r.env.send_cu(&[ix], &[&u0]).unwrap(); // creates the token account
+    let ix = r.env.ix_place(&u0.pubkey(), 2, &Side::Buy, SOL, Some((10 * SOL, 1)), Some(open + 500), None);
+    let plain = r.env.send_cu(&[ix], &[&u0]).unwrap();
+    // Worst case scan: nobody touched the opening glob, it is checked across up to ~125 slots at once.
+    r.env.goto(open + 149);
+    let ix = r.env.ix_place(&u1.pubkey(), 3, &Side::Buy, SOL, None, None, None);
+    let scan = r.env.send_cu(&[ix], &[&u1]).unwrap();
+    r.env.goto(open + 160);
+    let l = r.env.launch_acc();
+    let pend = if l.pending_live { l.pending.glob_id } else { l.open_glob_id };
+    let ix = r.env.ix_place(&u0.pubkey(), 4, &Side::Buy, SOL, None, None, Some(pend));
+    let rollover = r.env.send_cu(&[ix], &[&u0]).unwrap();
+    r.env.goto(r.env.slot() + 3);
+    let l = r.env.launch_acc();
+    let id = if l.pending_live { l.pending.glob_id } else { l.open_glob_id };
+    let k = r.keeper.insecure_clone();
+    let ix = r.env.ix_record(&k.pubkey(), id);
+    let record = r.env.send_cu(&[ix], &[&k]).unwrap();
+    println!("CU: first order {first}, plain order with limit+deadline {plain}, order with long scan {scan}, order + close + inline record {rollover}, record_glob {record}");
+    for cu in [first, plain, scan, rollover, record] {
+        assert!(cu < 200_000, "{cu} CU");
+    }
+}
+
+// ───────────── carried over from v0.2 ─────────────
+
 #[test]
 fn graduation_glob_refunds_and_fee_refunds() {
     // Small target so one glob crosses it with plenty left over.
     let mut r = Run::new(Cfg::default(), 10 * SOL, 0);
-    let open = r.env.launch_acc().current_open_slot;
+    let open = r.open_slot();
     r.env.goto(open + 1);
     r.place(0, true, 8 * SOL, None).unwrap();
     r.place(1, true, 12 * SOL, None).unwrap();
@@ -343,7 +584,7 @@ fn graduate_only_when_graduating() {
     let ix = r.env.ix_graduate(&k.pubkey());
     assert!(r.env.send(&[ix], &[&k]).unwrap_err().contains("NotGraduating"));
     // A fake "Raydium" program cannot be substituted.
-    let open = r.env.launch_acc().current_open_slot;
+    let open = r.open_slot();
     r.env.goto(open + 1);
     r.place(0, true, 100 * SOL, None).unwrap();
     r.env.goto(open + 30);
@@ -369,7 +610,7 @@ fn creator_vesting_after_graduation() {
     let ix = r.env.ix_claim_vested(&creator.pubkey());
     assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NotGraduated"));
 
-    let open = r.env.launch_acc().current_open_slot;
+    let open = r.open_slot();
     r.env.goto(open + 1);
     r.place(0, true, 15 * SOL, None).unwrap();
     r.env.goto(open + 30);
@@ -407,7 +648,7 @@ fn creator_vesting_after_graduation() {
 #[test]
 fn band_caps_a_frenzy_glob() {
     let mut r = Run::new(Cfg::default(), 85 * SOL, 1_000);
-    let open = r.env.launch_acc().current_open_slot;
+    let open = r.open_slot();
     r.env.goto(open + 1);
     // ~116 SOL virtual quote: 30 SOL of buying would move the price far more than 10%.
     r.place(0, true, 15 * SOL, None).unwrap();
@@ -426,7 +667,7 @@ fn band_caps_a_frenzy_glob() {
 #[test]
 fn limit_price_rejects_an_already_expensive_glob() {
     let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
-    let open = r.env.launch_acc().current_open_slot;
+    let open = r.open_slot();
     r.env.goto(open + 1);
     r.place(0, true, 20 * SOL, None).unwrap();
     let l = r.env.launch_acc();
@@ -437,30 +678,66 @@ fn limit_price_rejects_an_already_expensive_glob() {
     r.place(1, true, SOL, Some((2 * l.q0, l.t0))).unwrap();
 }
 
-#[test]
-fn coin_flip_close_rule_matches_spec() {
-    // q = 1/2, opening glob 25 slots, max = 25 + (6 - 2) = 29.
-    let cfg = Cfg { close_threshold: 1 << 63, ..Cfg::default() };
-    let mut r = Run::new(cfg, 85 * SOL, 0);
-    let open = r.env.launch_acc().current_open_slot;
-    r.env.goto(open + 1);
-    r.place(0, true, SOL, None).unwrap();
-    // Independent computation of the close slot (SPEC 7.1).
-    let launch = r.env.launch;
+/// Independent computation of a glob's close slot (SPEC 7.1).
+fn expected_close(launch: &Address, glob_id: u64, open: u64, min: u64, max: u64, threshold: u64) -> u64 {
     let flips = |c: u64| {
         let h = sha(&[b"slot", &c.to_le_bytes()]);
-        let x = sha(&[&h, launch.as_ref(), &0u64.to_le_bytes()]);
-        u64::from_le_bytes(x[0..8].try_into().unwrap()) < (1 << 63)
+        let x = sha(&[&h, launch.as_ref(), &glob_id.to_le_bytes()]);
+        u64::from_le_bytes(x[0..8].try_into().unwrap()) < threshold
     };
-    let last = open + 28;
-    let expected = (open + 24..last).find(|&c| flips(c)).unwrap_or(last);
-    for now in open + 24..=expected {
+    let last = open + max - 1;
+    (open + min - 1..last).find(|&c| flips(c)).unwrap_or(last)
+}
+
+#[test]
+fn random_opening_glob_close_rule_matches_spec() {
+    // SPEC 14.8: min 25, then a per-slot flip with q = 1/60, max 150. Nobody knows the last safe slot.
+    let threshold = u64::MAX / 60;
+    let cfg = Cfg { opening_threshold: threshold, ..Cfg::default() };
+    let mut r = Run::new(cfg, 85 * SOL, 0);
+    let open = r.open_slot();
+    let launch = r.env.launch;
+    let expected = expected_close(&launch, 0, open, 25, 150, threshold);
+    println!("opening glob closes at open + {}", expected - open);
+    // Orders at several slots before the close all join glob 0 (and advance the scan cache).
+    let mut user = 0;
+    for now in [open + 1, open + 24, (open + 24 + expected) / 2, expected] {
+        if now > open + 24 || now == open + 1 {
+            r.env.goto(now);
+            assert_eq!(r.place(user % 7, true, SOL, None).unwrap(), 0, "still glob 0 at open + {}", now - open);
+            user += 1;
+        }
+    }
+    assert!(r.env.launch_acc().open_checked_to > open + 24 || expected <= open + 25);
+    r.env.goto(expected);
+    assert!(r.settle().unwrap_err().contains("GlobStillOpen"), "closed too early");
+    r.env.goto(expected + 1);
+    r.settle().unwrap();
+    assert_eq!(r.env.glob_acc(0).unwrap().close_slot, expected);
+    r.claim_all();
+}
+
+#[test]
+fn normal_glob_coin_flip_matches_spec() {
+    // Normal globs: min 2, max 6, q = 1/2.
+    let cfg = Cfg { close_threshold: 1 << 63, ..Cfg::default() };
+    let mut r = Run::new(cfg, 85 * SOL, 0);
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, SOL, None).unwrap();
+    r.env.goto(open + 40);
+    r.place(1, true, SOL, None).unwrap(); // closes glob 0, opens glob 1 at open + 40
+    r.settle().unwrap(); // records glob 0
+    let o1 = r.open_slot();
+    let expected = expected_close(&r.env.launch, 1, o1, 2, 6, 1 << 63);
+    for now in o1 + 1..=expected {
         r.env.goto(now);
         assert!(r.settle().unwrap_err().contains("GlobStillOpen"), "closed too early at {now}");
     }
     r.env.goto(expected + 1);
     r.settle().unwrap();
-    assert_eq!(r.env.glob_acc(0).unwrap().close_slot, expected);
+    assert_eq!(r.env.glob_acc(1).unwrap().close_slot, expected);
+    r.claim_all();
 }
 
 #[test]
@@ -470,7 +747,7 @@ fn order_independence_on_chain() {
     let mut results = Vec::new();
     for perm in [vec![0, 1, 2, 3, 4], vec![4, 2, 0, 3, 1]] {
         let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
-        let open = r.env.launch_acc().current_open_slot;
+        let open = r.open_slot();
         r.env.goto(open + 1);
         for &i in &perm {
             r.place(orders[i].0, true, orders[i].1, None).unwrap();
@@ -487,39 +764,25 @@ fn order_independence_on_chain() {
 #[test]
 fn claim_cannot_be_redirected() {
     let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
-    let open = r.env.launch_acc().current_open_slot;
+    let open = r.open_slot();
     r.env.goto(open + 1);
-    r.place(0, true, 2 * SOL, None).unwrap();
+    let (_, nv) = r.place_with(0, true, 2 * SOL, None, None, None).unwrap();
     r.place(6, true, SOL, None).unwrap(); // gives the attacker (user 6) a token account
     r.env.goto(open + 30);
     r.settle().unwrap();
+    let rec = r.recorder_of(0);
     let victim = r.env.users[0].pubkey();
     let attacker = r.env.users[6].insecure_clone();
-    let mut ix = r.env.ix_claim(&attacker.pubkey(), &victim, 0, &r.env.creator.pubkey());
+    let mut ix = r.env.ix_claim(&attacker.pubkey(), &victim, nv, 0, &rec);
     ix.accounts[6].pubkey = r.env.ata(&attacker.pubkey()); // victim's tokens to the attacker's account
     assert!(r.env.send(&[ix], &[&attacker]).is_err());
-    let mut ix = r.env.ix_claim(&attacker.pubkey(), &victim, 0, &r.env.creator.pubkey());
+    let mut ix = r.env.ix_claim(&attacker.pubkey(), &victim, nv, 0, &rec);
     ix.accounts[1].pubkey = attacker.pubkey(); // attacker as "owner" of the victim's order
-    ix.accounts[5].pubkey = r.env.order(0, &victim);
+    assert!(r.env.send(&[ix], &[&attacker]).is_err());
+    let mut ix = r.env.ix_claim(&attacker.pubkey(), &victim, nv, 0, &attacker.pubkey());
+    ix.accounts[10].pubkey = attacker.pubkey(); // attacker as the glob's rent recipient
     assert!(r.env.send(&[ix], &[&attacker]).is_err());
     r.claim_all(); // the honest delivery still works and pays the victim
-}
-
-#[test]
-fn claim_plus_order_in_one_transaction() {
-    // SPEC 5.1 fallback: claim your previous order and place a new one in the same transaction.
-    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
-    let open = r.env.launch_acc().current_open_slot;
-    r.env.goto(open + 1);
-    r.place(0, true, 2 * SOL, None).unwrap();
-    r.env.goto(open + 30);
-    let u = r.env.users[0].insecure_clone();
-    let claim = r.env.ix_claim(&u.pubkey(), &u.pubkey(), 0, &r.env.creator.pubkey());
-    let place = r.env.ix_place(&u.pubkey(), 1, &Side::Buy, SOL, None, false);
-    // The claim settles glob 0 lazily, then the order opens glob 1.
-    r.env.send(&[claim, place], &[&u]).unwrap();
-    assert!(r.env.token_balance(&r.env.ata(&u.pubkey())) > 0);
-    assert_eq!(r.env.launch_acc().current_glob_id, 1);
 }
 
 #[test]
@@ -533,4 +796,46 @@ fn only_upgrade_authority_can_initialize_config() {
     let ix = env.ix_initialize_config(&Cfg::default());
     let admin = env.admin.insecure_clone();
     env.send(&[ix], &[&admin]).unwrap();
+}
+
+#[test]
+fn account_sizes_and_config_migration() {
+    // The keeper filters accounts by these sizes (keeper/src/lib.rs).
+    let mut r = Run::new(Cfg::default(), 85 * SOL, 0);
+    let len = |r: &Run, a: &Address| r.env.svm.get_account(a).unwrap().data.len();
+    assert_eq!(len(&r, &r.env.config()), 121, "CONFIG_LEN");
+    assert_eq!(len(&r, &r.env.launch), 484, "LAUNCH_LEN");
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    let (_, n) = r.place_with(0, true, SOL, None, None, None).unwrap();
+    assert_eq!(len(&r, &r.env.order(&r.env.users[0].pubkey(), n)), 106, "ORDER_LEN");
+    r.env.goto(open + 30);
+    r.settle().unwrap();
+    assert_eq!(len(&r, &r.env.glob(0)), 202, "GLOB_LEN");
+
+    // A v0.2 config account is the v0.3 one without its last 10 bytes (the two opening-glob fields).
+    let mut env = Env::new(Cfg::default(), 1);
+    let cfg_addr = env.config();
+    let mut acc = env.svm.get_account(&cfg_addr).unwrap();
+    acc.data.truncate(111);
+    env.svm.set_account(cfg_addr, acc).unwrap();
+    let mut ix = env.ix_initialize_config(&Cfg::default());
+    ix.data[..8].copy_from_slice(&sha(&[b"global:migrate_config"])[..8]);
+    ix.accounts = vec![
+        solana_instruction::AccountMeta::new(env.admin.pubkey(), true),
+        solana_instruction::AccountMeta::new(cfg_addr, false),
+        solana_instruction::AccountMeta::new_readonly(system_program(), false),
+    ];
+    // Only the admin.
+    let stranger = env.users[0].insecure_clone();
+    let mut bad = ix.clone();
+    bad.accounts[0].pubkey = stranger.pubkey();
+    assert!(env.send(&[bad], &[&stranger]).unwrap_err().contains("NotUpgradeAuthority"));
+    let admin = env.admin.insecure_clone();
+    env.send(&[ix], &[&admin]).unwrap();
+    assert_eq!(env.svm.get_account(&cfg_addr).unwrap().data.len(), 121);
+    // Launches created after the migration get the opening-glob rule.
+    env.create_launch(85 * SOL, 0).unwrap();
+    let l = env.launch_acc();
+    assert_eq!((l.open_min_slots, l.open_max_slots), (25, 150));
 }

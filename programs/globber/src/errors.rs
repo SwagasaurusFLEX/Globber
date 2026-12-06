@@ -12,13 +12,13 @@ pub enum GlobberError {
     MetadataTooLong,
     #[msg("Launch is not in its curve phase")]
     NotCurvePhase,
-    #[msg("Glob id is not the open glob; refresh and retry")]
+    #[msg("Unused since v0.3 (orders no longer name a glob)")]
     StaleGlob,
-    #[msg("Previous glob account required to settle it first")]
+    #[msg("Unused since v0.3")]
     PrevGlobRequired,
     #[msg("Order is below the minimum size")]
     OrderTooSmall,
-    #[msg("Order side differs from your existing order in this glob")]
+    #[msg("Unused since v0.3")]
     SideMismatch,
     #[msg("Glob price is already past your limit")]
     LimitExceeded,
@@ -50,6 +50,10 @@ pub enum GlobberError {
     RaiseTooSmall,
     #[msg("Nothing vested to claim yet")]
     NothingVested,
+    #[msg("Order landed after its deadline slot")]
+    DeadlinePassed,
+    #[msg("Wrong system program")]
+    BadSystemProgram,
 }
 
 impl From<globber_math::MathError> for GlobberError {

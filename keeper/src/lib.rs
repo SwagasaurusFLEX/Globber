@@ -104,85 +104,88 @@ impl<'a> Cur<'a> {
 
 // ───────────── accounts (field order from programs/globber/src/state.rs) ─────────────
 
-pub struct LaunchView {
-    pub mint: Pubkey,
-    pub status: u8, // 0 Curve, 1 Graduating, 2 Graduated
-    pub current_glob_id: u64,
-    pub current_open_slot: u64,
-    pub current_min_slots: u16,
-    pub current_settled: bool,
+/// Account sizes of the v0.3 layout (SPEC 14). Older accounts on the cluster are skipped by size.
+pub const CONFIG_LEN: usize = 121;
+pub const LAUNCH_LEN: usize = 484;
+pub const GLOB_LEN: usize = 202;
+pub const ORDER_LEN: usize = 106;
+
+/// A closed glob's result (`GlobResult` in state.rs).
+#[derive(Debug, Clone, Default)]
+pub struct GlobResult {
+    pub glob_id: u64,
+    pub open_slot: u64,
+    pub close_slot: u64,
+    pub buy_total: u64,
+    pub sell_total: u64,
+    pub order_count: u32,
 }
-pub fn parse_launch(d: &[u8]) -> LaunchView {
-    let mut c = Cur::new(d);
-    let mint = c.key();
-    c.key(); // creator
-    let status = c.u8();
-    c.skip(2 + 2 + 2 + 2); // fee_bps, band_bps, glob_min, glob_max
-    c.skip(8 * 13); // close_threshold .. curve_base
-    let current_glob_id = c.u64();
-    let current_open_slot = c.u64();
-    let current_min_slots = c.u16();
-    c.u16(); // current_max_slots
-    let current_settled = c.u8() == 1;
-    LaunchView { mint, status, current_glob_id, current_open_slot, current_min_slots, current_settled }
+fn parse_result(c: &mut Cur) -> GlobResult {
+    let glob_id = c.u64();
+    let open_slot = c.u64();
+    let close_slot = c.u64();
+    let buy_total = c.u64();
+    let sell_total = c.u64();
+    c.skip(8 * 2); // buy_fee_total, fee_refund_reserved
+    let order_count = c.u32();
+    c.skip(1 + 8 * 2 + 16 * 2 + 8 * 2); // cap .. quote_to_sellers
+    GlobResult { glob_id, open_slot, close_slot, buy_total, sell_total, order_count }
 }
 
 pub struct GlobView {
-    pub settled: bool,
-    pub opener: Pubkey,
+    pub result: GlobResult,
+    pub recorder: Pubkey,
 }
 pub fn parse_glob(d: &[u8]) -> GlobView {
     let mut c = Cur::new(d);
     c.key(); // launch
-    c.skip(8 * 7); // glob_id .. fee_refund_reserved
-    c.u32();
-    c.u32();
-    let settled = c.u8() == 1;
-    c.u8(); // cap
-    c.skip(8 * 2 + 16 * 2 + 8 * 2);
-    let opener = c.key();
-    GlobView { settled, opener }
+    let result = parse_result(&mut c);
+    c.u32(); // unclaimed_count
+    GlobView { result, recorder: c.key() }
 }
 
 pub struct OrderView {
     pub launch: Pubkey,
     pub glob_id: u64,
     pub owner: Pubkey,
+    pub nonce: u64,
 }
 pub fn parse_order(d: &[u8]) -> OrderView {
     let mut c = Cur::new(d);
-    OrderView { launch: c.key(), glob_id: c.u64(), owner: c.key() }
+    OrderView { launch: c.key(), glob_id: c.u64(), owner: c.key(), nonce: c.u64() }
 }
 
 // ───────────── instructions ─────────────
 
-pub fn ix_settle(launch: &Pubkey, glob_id: u64) -> Instruction {
-    let mut data = ix_disc("settle_glob");
-    data.extend(glob_id.to_le_bytes());
+/// `record_glob`: close the open glob if due and record the closed glob's result (SPEC 14.5).
+pub fn ix_record(payer: &Pubkey, launch: &Pubkey, glob_id: u64) -> Instruction {
+    let data = Enc::new("record_glob").u64(glob_id).0;
     Instruction::new_with_bytes(PROGRAM_ID, &data, vec![
+        AccountMeta::new(*payer, true),
         AccountMeta::new(*launch, false),
         AccountMeta::new(pda(&[b"glob", launch.as_ref(), &glob_id.to_le_bytes()]), false),
         AccountMeta::new_readonly(SLOT_HASHES, false),
+        AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
     ])
 }
 
-pub fn ix_claim(payer: &Pubkey, launch: &Pubkey, mint: &Pubkey, glob_id: u64, owner: &Pubkey, opener: &Pubkey) -> Instruction {
-    let mut data = ix_disc("claim");
-    data.extend(glob_id.to_le_bytes());
-    let gid = glob_id.to_le_bytes();
-    Instruction::new_with_bytes(PROGRAM_ID, &data, vec![
+pub fn order_pda(launch: &Pubkey, owner: &Pubkey, nonce: u64) -> Pubkey {
+    pda(&[b"order", launch.as_ref(), owner.as_ref(), &nonce.to_le_bytes()])
+}
+
+pub fn ix_claim(payer: &Pubkey, launch: &Pubkey, mint: &Pubkey, glob_id: u64, owner: &Pubkey, nonce: u64, recorder: &Pubkey) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID, &ix_disc("claim"), vec![
         AccountMeta::new_readonly(*payer, true),
         AccountMeta::new(*owner, false),
         AccountMeta::new(*launch, false),
         AccountMeta::new_readonly(*mint, false),
-        AccountMeta::new(pda(&[b"glob", launch.as_ref(), &gid]), false),
-        AccountMeta::new(pda(&[b"order", launch.as_ref(), &gid, owner.as_ref()]), false),
+        AccountMeta::new(order_pda(launch, owner, nonce), false),
+        AccountMeta::new(pda(&[b"glob", launch.as_ref(), &glob_id.to_le_bytes()]), false),
         AccountMeta::new(ata(owner, &TOKEN_2022, mint), false),
         AccountMeta::new(pda(&[b"base_vault", launch.as_ref()]), false),
         AccountMeta::new(pda(&[b"quote_vault", launch.as_ref()]), false),
         AccountMeta::new(pda(&[b"fee_vault", launch.as_ref()]), false),
-        AccountMeta::new(*opener, false),
-        AccountMeta::new_readonly(SLOT_HASHES, false),
+        AccountMeta::new(*recorder, false),
         AccountMeta::new_readonly(TOKEN_2022, false),
     ])
 }
@@ -306,10 +309,12 @@ pub struct ConfigParams {
     pub max_creator_alloc_bps: u16,
     pub min_band_bps: u16,
     pub max_band_bps: u16,
+    pub opening_max_slots: u16,
+    pub opening_close_threshold: u64,
 }
 
-pub fn ix_initialize_config(admin: &Pubkey, p: &ConfigParams) -> Instruction {
-    let data = Enc::new("initialize_config")
+fn config_args(name: &str, p: &ConfigParams) -> Vec<u8> {
+    Enc::new(name)
         .key(&p.ops)
         .u16(p.fee_bps)
         .u32(p.min_multiple_bps)
@@ -322,7 +327,13 @@ pub fn ix_initialize_config(admin: &Pubkey, p: &ConfigParams) -> Instruction {
         .u16(p.max_creator_alloc_bps)
         .u16(p.min_band_bps)
         .u16(p.max_band_bps)
-        .0;
+        .u16(p.opening_max_slots)
+        .u64(p.opening_close_threshold)
+        .0
+}
+
+pub fn ix_initialize_config(admin: &Pubkey, p: &ConfigParams) -> Instruction {
+    let data = config_args("initialize_config", p);
     let program_data = Pubkey::find_program_address(&[PROGRAM_ID.as_ref()], &LOADER_V3).0;
     Instruction::new_with_bytes(PROGRAM_ID, &data, vec![
         AccountMeta::new(*admin, true),
@@ -330,6 +341,23 @@ pub fn ix_initialize_config(admin: &Pubkey, p: &ConfigParams) -> Instruction {
         AccountMeta::new_readonly(PROGRAM_ID, false),
         AccountMeta::new_readonly(program_data, false),
         AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
+    ])
+}
+
+/// One-time resize of a v0.2 config account to v0.3 (admin only).
+pub fn ix_migrate_config(admin: &Pubkey, p: &ConfigParams) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID, &config_args("migrate_config", p), vec![
+        AccountMeta::new(*admin, true),
+        AccountMeta::new(pda(&[b"config"]), false),
+        AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
+    ])
+}
+
+/// Write config values (admin only; affects future launches).
+pub fn ix_update_config(admin: &Pubkey, p: &ConfigParams) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID, &config_args("update_config", p), vec![
+        AccountMeta::new_readonly(*admin, true),
+        AccountMeta::new(pda(&[b"config"]), false),
     ])
 }
 
@@ -376,29 +404,45 @@ pub fn ix_create_launch(creator: &Pubkey, mint: &Pubkey, p: &LaunchParams) -> In
         AccountMeta::new_readonly(pda(&[b"pool_authority", l]), false),
         AccountMeta::new(pda(&[b"pool_vault", l]), false),
         AccountMeta::new(pda(&[b"vesting_vault", l]), false),
-        AccountMeta::new(pda(&[b"glob", l, &0u64.to_le_bytes()]), false),
         AccountMeta::new_readonly(TOKEN_2022, false),
         AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
     ])
 }
 
-/// `place_order`. `with_prev` passes glob `glob_id - 1` so this order can settle it first.
-pub fn ix_place(user: &Pubkey, launch: &Pubkey, mint: &Pubkey, glob_id: u64, sell: bool, amount: u64, with_prev: bool) -> Instruction {
+/// `place_order` (SPEC 14): joins whatever glob is open when it lands. `nonce` makes a retry safe,
+/// `limit` is (quote, base) "at most / at least quote per base", `deadline` a slot, and `record` the
+/// glob id whose result this order should record if it is the pending one (ignored otherwise).
+#[allow(clippy::too_many_arguments)]
+pub fn ix_place(
+    user: &Pubkey,
+    launch: &Pubkey,
+    mint: &Pubkey,
+    nonce: u64,
+    sell: bool,
+    amount: u64,
+    limit: Option<(u64, u64)>,
+    deadline: Option<u64>,
+    record: Option<u64>,
+) -> Instruction {
     let l = launch.as_ref();
-    let gid = glob_id.to_le_bytes();
-    let data = Enc::new("place_order").u64(glob_id).u8(sell as u8).u64(amount).u8(0).0;
-    let prev = if with_prev {
-        AccountMeta::new(pda(&[b"glob", l, &(glob_id - 1).to_le_bytes()]), false)
-    } else {
-        AccountMeta::new_readonly(PROGRAM_ID, false) // Anchor's "None" for an optional account
+    let mut e = Enc::new("place_order").u64(nonce).u8(sell as u8).u64(amount);
+    e = match limit {
+        Some((q, b)) => e.u8(1).u64(q).u64(b),
+        None => e.u8(0),
     };
-    Instruction::new_with_bytes(PROGRAM_ID, &data, vec![
+    e = match deadline {
+        Some(d) => e.u8(1).u64(d),
+        None => e.u8(0),
+    };
+    let rec = match record {
+        Some(g) => AccountMeta::new(pda(&[b"glob", l, &g.to_le_bytes()]), false),
+        None => AccountMeta::new_readonly(PROGRAM_ID, false), // Anchor's "None" for an optional account
+    };
+    Instruction::new_with_bytes(PROGRAM_ID, &e.0, vec![
         AccountMeta::new(*user, true),
         AccountMeta::new(*launch, false),
         AccountMeta::new_readonly(*mint, false),
-        AccountMeta::new(pda(&[b"glob", l, &gid]), false),
-        prev,
-        AccountMeta::new(pda(&[b"order", l, &gid, user.as_ref()]), false),
+        AccountMeta::new(order_pda(launch, user, nonce), false),
         AccountMeta::new(ata(user, &TOKEN_2022, mint), false),
         AccountMeta::new(pda(&[b"base_vault", l]), false),
         AccountMeta::new(pda(&[b"quote_vault", l]), false),
@@ -407,6 +451,7 @@ pub fn ix_place(user: &Pubkey, launch: &Pubkey, mint: &Pubkey, glob_id: u64, sel
         AccountMeta::new_readonly(TOKEN_2022, false),
         AccountMeta::new_readonly(ATA_PROGRAM, false),
         AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
+        rec,
     ])
 }
 
@@ -432,10 +477,11 @@ pub fn ix_claim_vested(creator: &Pubkey, launch: &Pubkey, mint: &Pubkey) -> Inst
     ])
 }
 
-/// Every Launch field the simulation checks.
+/// Every Launch field the keeper and the simulation use (v0.3 layout, SPEC 14.3).
 #[derive(Debug, Clone)]
 pub struct LaunchFull {
-    pub status: u8,
+    pub mint: Pubkey,
+    pub status: u8, // 0 Curve, 1 Graduating, 2 Graduated
     pub fee_bps: u16,
     pub band_bps: u16,
     pub creator_alloc: u64,
@@ -446,8 +492,16 @@ pub struct LaunchFull {
     pub pool_reserve_amount: u64,
     pub curve_quote: u64,
     pub curve_base: u64,
-    pub current_glob_id: u64,
-    pub current_settled: bool,
+    pub open_live: bool,
+    pub open_glob_id: u64,
+    pub open_slot: u64,
+    pub open_min_slots: u16,
+    pub open_max_slots: u16,
+    pub open_buy_total: u64,
+    pub open_sell_total: u64,
+    pub open_order_count: u32,
+    pub pending_live: bool,
+    pub pending: GlobResult,
     pub graduated_slot: u64,
     pub fees_accrued: u64,
     pub fees_reserved: u64,
@@ -460,8 +514,8 @@ pub struct LaunchFull {
 }
 pub fn parse_launch_full(d: &[u8]) -> LaunchFull {
     let mut c = Cur::new(d);
-    c.key();
-    c.key();
+    let mint = c.key();
+    c.key(); // creator
     let status = c.u8();
     let fee_bps = c.u16();
     let band_bps = c.u16();
@@ -480,11 +534,19 @@ pub fn parse_launch_full(d: &[u8]) -> LaunchFull {
     c.u64();
     let curve_quote = c.u64();
     let curve_base = c.u64();
-    let current_glob_id = c.u64();
-    c.u64();
-    c.u16();
-    c.u16();
-    let current_settled = c.u8() == 1;
+    let open_live = c.u8() == 1;
+    let open_glob_id = c.u64();
+    let open_slot = c.u64();
+    let open_min_slots = c.u16();
+    let open_max_slots = c.u16();
+    c.u64(); // open_threshold
+    c.u64(); // open_checked_to
+    let open_buy_total = c.u64();
+    let open_sell_total = c.u64();
+    c.u64(); // open_buy_fee_total
+    let open_order_count = c.u32();
+    let pending_live = c.u8() == 1;
+    let pending = parse_result(&mut c);
     c.u64(); // created_slot
     let graduated_slot = c.u64();
     let fees_accrued = c.u64();
@@ -493,11 +555,47 @@ pub fn parse_launch_full(d: &[u8]) -> LaunchFull {
     c.skip(4); // bumps
     let amm_pool = c.key();
     LaunchFull {
-        status, fee_bps, band_bps, creator_alloc, q0, t0, graduation_quote, base_vault_amount, pool_reserve_amount,
-        curve_quote, curve_base, current_glob_id, current_settled, graduated_slot, fees_accrued, fees_reserved,
+        mint, status, fee_bps, band_bps, creator_alloc, q0, t0, graduation_quote, base_vault_amount, pool_reserve_amount,
+        curve_quote, curve_base, open_live, open_glob_id, open_slot, open_min_slots, open_max_slots, open_buy_total,
+        open_sell_total, open_order_count, pending_live, pending, graduated_slot, fees_accrued, fees_reserved,
         creator_claimed, amm_pool, pool_quote_in: c.u64(), pool_base_in: c.u64(), pool_costs: c.u64(),
         burned_at_graduation: c.u64(),
     }
+}
+
+/// Decode standard base64 (for "Program data:" event logs).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'=').collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Anchor event discriminator.
+pub fn event_disc(name: &str) -> [u8; 8] {
+    sha(&[format!("event:{name}").as_bytes()])[..8].try_into().unwrap()
 }
 
 /// Token amount of an SPL / Token-2022 account (0 if missing).

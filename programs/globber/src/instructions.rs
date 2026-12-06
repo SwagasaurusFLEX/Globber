@@ -9,7 +9,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 use globber_math::{buy_fee, buyer_fill, derive_launch, limit_ok, seller_fill, LaunchInput, LimitPrice, Side};
 
 use crate::errors::GlobberError;
-use crate::logic::{advance, clear_params, curve, pay_from_vault, release_fee_reserve, stored_clearing};
+use crate::logic::{advance, clear_params, curve, open_next, pay_from_vault, record_pending, release_fee_reserve, stored_clearing};
 use crate::oracle::SLOT_HASHES_ID;
 use crate::state::*;
 
@@ -25,8 +25,10 @@ fn validate_config(a: &ConfigArgs) -> Result<()> {
     require!(a.min_multiple_bps > 10_000 && a.min_multiple_bps <= a.max_multiple_bps, GlobberError::BadConfig);
     require!(a.max_multiple_bps <= 1_000_000, GlobberError::BadConfig);
     require!(a.glob_min_slots >= 1 && a.glob_min_slots <= a.glob_max_slots && a.glob_max_slots <= 64, GlobberError::BadConfig);
-    require!(a.opening_glob_slots >= a.glob_min_slots && a.opening_glob_slots <= 1_000, GlobberError::BadConfig);
-    require!(a.close_threshold > 0, GlobberError::BadConfig);
+    require!(a.opening_glob_slots >= a.glob_min_slots, GlobberError::BadConfig);
+    // SlotHashes keeps 512 slots; the whole opening glob must stay within them.
+    require!(a.opening_max_slots >= a.opening_glob_slots && a.opening_max_slots <= 400, GlobberError::BadConfig);
+    require!(a.close_threshold > 0 && a.opening_close_threshold > 0, GlobberError::BadConfig);
     require!(a.max_creator_alloc_bps <= 5_000, GlobberError::BadConfig);
     require!(a.min_band_bps >= 1 && a.min_band_bps <= a.max_band_bps && a.max_band_bps <= 10_000, GlobberError::BadConfig);
     Ok(())
@@ -45,6 +47,8 @@ fn write_config(c: &mut Config, a: &ConfigArgs) {
     c.max_creator_alloc_bps = a.max_creator_alloc_bps;
     c.min_band_bps = a.min_band_bps;
     c.max_band_bps = a.max_band_bps;
+    c.opening_max_slots = a.opening_max_slots;
+    c.opening_close_threshold = a.opening_close_threshold;
 }
 
 #[derive(Accounts)]
@@ -80,6 +84,48 @@ pub fn update_config(ctx: Context<UpdateConfig>, args: ConfigArgs) -> Result<()>
     validate_config(&args)?;
     write_config(&mut ctx.accounts.config, &args);
     Ok(())
+}
+
+/// One-time upgrade of a v0.2 config account (SPEC 14.8 added the opening-glob fields): resize it,
+/// then write `args`. Admin only. A v0.2 account is too short to load as `Account<Config>`.
+#[derive(Accounts)]
+pub struct MigrateConfig<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    /// CHECK: owner, discriminator and admin are checked in the handler.
+    #[account(mut, seeds = [CONFIG_SEED], bump)]
+    pub config: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+pub fn migrate_config(ctx: Context<MigrateConfig>, args: ConfigArgs) -> Result<()> {
+    validate_config(&args)?;
+    let info = ctx.accounts.config.to_account_info();
+    require_keys_eq!(*info.owner, crate::ID, GlobberError::BadConfig);
+    {
+        let d = info.try_borrow_data()?;
+        require!(d.len() >= 40 && &d[..8] == Config::DISCRIMINATOR, GlobberError::BadConfig);
+        require!(d[8..40] == ctx.accounts.admin.key().to_bytes(), GlobberError::NotUpgradeAuthority);
+    }
+    let space = 8 + Config::INIT_SPACE;
+    if info.data_len() < space {
+        let need = Rent::get()?.minimum_balance(space).saturating_sub(info.lamports());
+        if need > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.key(),
+                    system_program::Transfer { from: ctx.accounts.admin.to_account_info(), to: info.clone() },
+                ),
+                need,
+            )?;
+        }
+        info.resize(space)?;
+    }
+    let mut cfg = Config::try_deserialize(&mut &info.try_borrow_data()?[..])?;
+    write_config(&mut cfg, &args);
+    let mut data = info.try_borrow_mut_data()?;
+    let mut w: &mut [u8] = &mut data[..];
+    cfg.try_serialize(&mut w)
 }
 
 // ───────────────────────────── create_launch ─────────────────────────────
@@ -132,9 +178,6 @@ pub struct CreateLaunch<'info> {
     #[account(init, payer = creator, token::mint = mint, token::authority = launch, token::token_program = token_program,
         seeds = [VESTING_VAULT_SEED, launch.key().as_ref()], bump)]
     pub vesting_vault: Box<InterfaceAccount<'info, TokenAccount>>,
-    #[account(init, payer = creator, space = 8 + Glob::INIT_SPACE,
-        seeds = [GLOB_SEED, launch.key().as_ref(), &0u64.to_le_bytes()], bump)]
-    pub glob: Box<Account<'info, Glob>>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -226,7 +269,6 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
     )?;
 
     let now = Clock::get()?.slot;
-    let opening_max = cfg.opening_glob_slots + (cfg.glob_max_slots - cfg.glob_min_slots);
     let l = &mut ctx.accounts.launch;
     l.mint = mint_key;
     l.creator = ctx.accounts.creator.key();
@@ -248,23 +290,18 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
     l.vest_duration_slots = args.vest_duration_slots;
     l.curve_quote = d.q0;
     l.curve_base = d.t0;
-    l.current_glob_id = 0;
-    l.current_open_slot = now;
-    l.current_min_slots = cfg.opening_glob_slots;
-    l.current_max_slots = opening_max;
-    l.current_settled = false;
+    // The opening glob (SPEC 14.8): opens at creation, guaranteed minimum, then a random close.
+    l.open_live = true;
+    l.open_glob_id = 0;
+    l.open_slot = now;
+    l.open_min_slots = cfg.opening_glob_slots;
+    l.open_max_slots = cfg.opening_max_slots;
+    l.open_threshold = cfg.opening_close_threshold;
     l.created_slot = now;
     l.bump = launch_bump;
     l.quote_vault_bump = ctx.bumps.quote_vault;
     l.fee_vault_bump = ctx.bumps.fee_vault;
     l.pool_authority_bump = ctx.bumps.pool_authority;
-
-    let g = &mut ctx.accounts.glob;
-    g.launch = launch_key;
-    g.glob_id = 0;
-    g.open_slot = now;
-    g.opener = ctx.accounts.creator.key();
-    g.bump = ctx.bumps.glob;
 
     emit!(LaunchCreated {
         launch: launch_key,
@@ -275,7 +312,7 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
         graduation_quote: d.graduation_quote,
         creator_alloc,
         band_bps: args.band_bps,
-        opening_glob_close_by: now + opening_max as u64 - 1,
+        opening_glob_close_by: now + cfg.opening_max_slots as u64 - 1,
     });
     Ok(())
 }
@@ -287,6 +324,7 @@ pub struct OrderPlaced {
     pub launch: Pubkey,
     pub glob_id: u64,
     pub owner: Pubkey,
+    pub nonce: u64,
     pub side: OrderSide,
     pub amount: u64,
     pub fee: u64,
@@ -295,7 +333,7 @@ pub struct OrderPlaced {
 }
 
 #[derive(Accounts)]
-#[instruction(glob_id: u64)]
+#[instruction(nonce: u64)]
 pub struct PlaceOrder<'info> {
     #[account(mut)]
     pub user: Signer<'info>,
@@ -303,15 +341,10 @@ pub struct PlaceOrder<'info> {
     pub launch: Box<Account<'info, Launch>>,
     #[account(address = launch.mint)]
     pub mint: Box<InterfaceAccount<'info, Mint>>,
-    #[account(init_if_needed, payer = user, space = 8 + Glob::INIT_SPACE,
-        seeds = [GLOB_SEED, launch.key().as_ref(), &glob_id.to_le_bytes()], bump)]
-    pub glob: Box<Account<'info, Glob>>,
-    /// The previous glob (glob_id - 1), needed only when this order opens a new glob and the
-    /// previous one still has to be settled.
-    #[account(mut, seeds = [GLOB_SEED, launch.key().as_ref(), &glob_id.wrapping_sub(1).to_le_bytes()], bump = prev_glob.bump)]
-    pub prev_glob: Option<Box<Account<'info, Glob>>>,
-    #[account(init_if_needed, payer = user, space = 8 + Order::INIT_SPACE,
-        seeds = [ORDER_SEED, launch.key().as_ref(), &glob_id.to_le_bytes(), user.key().as_ref()], bump)]
+    /// One fresh account per order. Re-sending the same nonce fails here, so a retry can never
+    /// place the same order twice (SPEC 14.6).
+    #[account(init, payer = user, space = 8 + Order::INIT_SPACE,
+        seeds = [ORDER_SEED, launch.key().as_ref(), user.key().as_ref(), &nonce.to_le_bytes()], bump)]
     pub order: Box<Account<'info, Order>>,
     #[account(init_if_needed, payer = user, associated_token::mint = mint, associated_token::authority = user,
         associated_token::token_program = token_program)]
@@ -328,45 +361,49 @@ pub struct PlaceOrder<'info> {
     pub token_program: Program<'info, Token2022>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    /// CHECK: optional. The `Glob` PDA of the closed-but-unrecorded glob. If it is the right one, its
+    /// result is recorded here and this user fronts the rent (refunded at the last claim). Anything
+    /// else is ignored: it can never make the order fail (SPEC 14.4).
+    pub record_glob: Option<UncheckedAccount<'info>>,
 }
 
-pub fn place_order(ctx: Context<PlaceOrder>, glob_id: u64, side: OrderSide, amount: u64, limit: Option<LimitPriceArg>) -> Result<()> {
+pub fn place_order(
+    ctx: Context<PlaceOrder>,
+    nonce: u64,
+    side: OrderSide,
+    amount: u64,
+    limit: Option<LimitPriceArg>,
+    deadline_slot: Option<u64>,
+) -> Result<()> {
     let now = Clock::get()?.slot;
+    // The user's own guard against landing late (SPEC 14.4). Checked before anything else.
+    if let Some(d) = deadline_slot {
+        require!(now <= d, GlobberError::DeadlinePassed);
+    }
+    require!(amount > 0, GlobberError::OrderTooSmall);
     let launch_key = ctx.accounts.launch.key();
+    let program_id = *ctx.program_id;
     let slot_hashes = ctx.accounts.slot_hashes.to_account_info();
     let a = &mut *ctx.accounts;
-    require!(a.launch.status == LaunchStatus::Curve, GlobberError::NotCurvePhase);
-    require!(amount > 0, GlobberError::OrderTooSmall);
-    let cur = a.launch.current_glob_id;
 
-    if glob_id == cur {
-        // Joining the open glob. If it has in fact closed, settle it and reject this stale order
-        // (the whole transaction rolls back; the client retries with glob_id + 1).
-        let settled = advance(&mut a.launch, &launch_key, &mut a.glob, &slot_hashes, now)?;
-        require!(!settled, GlobberError::StaleGlob);
-    } else if glob_id == cur.checked_add(1).ok_or(GlobberError::Overflow)? {
-        // Opening the next glob: the current one must be closed and settled first.
-        if !a.launch.current_settled {
-            let prev = a.prev_glob.as_mut().ok_or(GlobberError::PrevGlobRequired)?;
-            let settled = advance(&mut a.launch, &launch_key, prev, &slot_hashes, now)?;
-            require!(settled, GlobberError::StaleGlob);
+    // 1. If the open glob's time is up, close it now. This order does not fail for timing, so the
+    //    close persists (SPEC 14.1: no more "looks open but closed" globs).
+    advance(&mut a.launch, &launch_key, &slot_hashes, now)?;
+    // 2. Opportunistic recording; if that freed the pending slot, the open glob may close too.
+    if let Some(rg) = a.record_glob.as_ref() {
+        let rg = rg.to_account_info();
+        let user = a.user.to_account_info();
+        let sys = a.system_program.to_account_info();
+        if record_pending(&mut a.launch, &launch_key, &rg, &user, &sys, &program_id, false)? {
+            advance(&mut a.launch, &launch_key, &slot_hashes, now)?;
         }
-        // Settling may have graduated the launch: no new globs then.
-        require!(a.launch.status == LaunchStatus::Curve, GlobberError::NotCurvePhase);
-        require!(a.glob.launch == Pubkey::default(), GlobberError::WrongGlob);
-        a.glob.launch = launch_key;
-        a.glob.glob_id = glob_id;
-        a.glob.open_slot = now;
-        a.glob.opener = a.user.key();
-        a.glob.bump = ctx.bumps.glob;
-        a.launch.current_glob_id = glob_id;
-        a.launch.current_open_slot = now;
-        a.launch.current_min_slots = a.launch.glob_min_slots;
-        a.launch.current_max_slots = a.launch.glob_max_slots;
-        a.launch.current_settled = false;
-    } else {
-        return err!(GlobberError::StaleGlob);
     }
+    require!(a.launch.status == LaunchStatus::Curve, GlobberError::NotCurvePhase);
+    // 3. Join the open glob, or open the next one at this slot.
+    if !a.launch.open_live {
+        open_next(&mut a.launch, now)?;
+    }
+    let glob_id = a.launch.open_glob_id;
 
     // Minimum size and limit price (SPEC 6.8), evaluated against the glob's current totals.
     let math_curve = curve(&a.launch);
@@ -382,8 +419,8 @@ pub fn place_order(ctx: Context<PlaceOrder>, glob_id: u64, side: OrderSide, amou
         let ok = limit_ok(
             math_curve,
             clear_params(&a.launch),
-            a.glob.buy_total,
-            a.glob.sell_total,
+            a.launch.open_buy_total,
+            a.launch.open_sell_total,
             msides,
             amount,
             LimitPrice { quote: l.quote, base: l.base },
@@ -416,8 +453,8 @@ pub fn place_order(ctx: Context<PlaceOrder>, glob_id: u64, side: OrderSide, amou
             }
             // Reserved until settlement decides how much of it is earned (SPEC 6.10).
             a.launch.fees_reserved = a.launch.fees_reserved.checked_add(fee).ok_or(GlobberError::Overflow)?;
-            a.glob.buy_total = a.glob.buy_total.checked_add(amount).ok_or(GlobberError::Overflow)?;
-            a.glob.buy_fee_total = a.glob.buy_fee_total.checked_add(fee).ok_or(GlobberError::Overflow)?;
+            a.launch.open_buy_total = a.launch.open_buy_total.checked_add(amount).ok_or(GlobberError::Overflow)?;
+            a.launch.open_buy_fee_total = a.launch.open_buy_fee_total.checked_add(fee).ok_or(GlobberError::Overflow)?;
         }
         OrderSide::Sell => {
             token_2022::transfer_checked(
@@ -433,67 +470,79 @@ pub fn place_order(ctx: Context<PlaceOrder>, glob_id: u64, side: OrderSide, amou
                 amount,
                 DECIMALS,
             )?;
-            a.glob.sell_total = a.glob.sell_total.checked_add(amount).ok_or(GlobberError::Overflow)?;
+            a.launch.open_sell_total = a.launch.open_sell_total.checked_add(amount).ok_or(GlobberError::Overflow)?;
         }
     }
     require!(
-        a.glob.buy_total <= globber_math::clear::MAX_GLOB_TOTAL && a.glob.sell_total <= globber_math::clear::MAX_GLOB_TOTAL,
+        a.launch.open_buy_total <= globber_math::clear::MAX_GLOB_TOTAL
+            && a.launch.open_sell_total <= globber_math::clear::MAX_GLOB_TOTAL,
         GlobberError::Overflow
     );
+    a.launch.open_order_count = a.launch.open_order_count.checked_add(1).ok_or(GlobberError::Overflow)?;
 
-    // Create or top up the order.
     let o = &mut a.order;
-    if o.owner == Pubkey::default() {
-        o.launch = launch_key;
-        o.glob_id = glob_id;
-        o.owner = a.user.key();
-        o.side = side;
-        o.bump = ctx.bumps.order;
-        a.glob.order_count = a.glob.order_count.checked_add(1).ok_or(GlobberError::Overflow)?;
-        a.glob.unclaimed_count = a.glob.unclaimed_count.checked_add(1).ok_or(GlobberError::Overflow)?;
-    } else {
-        require!(o.side == side, GlobberError::SideMismatch);
-    }
-    o.amount = o.amount.checked_add(amount).ok_or(GlobberError::Overflow)?;
-    o.fee_paid = o.fee_paid.checked_add(fee).ok_or(GlobberError::Overflow)?;
+    o.launch = launch_key;
+    o.glob_id = glob_id;
+    o.owner = a.user.key();
+    o.nonce = nonce;
+    o.side = side;
+    o.amount = amount;
+    o.fee_paid = fee;
+    o.bump = ctx.bumps.order;
 
     emit!(OrderPlaced {
         launch: launch_key,
         glob_id,
         owner: a.user.key(),
+        nonce,
         side,
         amount,
         fee,
-        glob_buy_total: a.glob.buy_total,
-        glob_sell_total: a.glob.sell_total,
+        glob_buy_total: a.launch.open_buy_total,
+        glob_sell_total: a.launch.open_sell_total,
     });
     Ok(())
 }
 
-// ───────────────────────────── settle_glob ─────────────────────────────
+// ───────────────────────────── record_glob ─────────────────────────────
 
 #[derive(Accounts)]
-#[instruction(glob_id: u64)]
-pub struct SettleGlob<'info> {
+pub struct RecordGlob<'info> {
+    /// Anyone (normally the claim-keeper). Fronts the `Glob` rent; refunded at its last claim.
+    #[account(mut)]
+    pub payer: Signer<'info>,
     #[account(mut, seeds = [LAUNCH_SEED, launch.mint.as_ref()], bump = launch.bump)]
     pub launch: Box<Account<'info, Launch>>,
-    #[account(mut, seeds = [GLOB_SEED, launch.key().as_ref(), &glob_id.to_le_bytes()], bump = glob.bump)]
-    pub glob: Box<Account<'info, Glob>>,
+    /// CHECK: the `Glob` PDA for `glob_id`, checked and created in `record_pending`.
+    #[account(mut)]
+    pub glob: UncheckedAccount<'info>,
     /// CHECK: address checked against the SlotHashes sysvar id.
     #[account(address = SLOT_HASHES_ID)]
     pub slot_hashes: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
-pub fn settle_glob(ctx: Context<SettleGlob>, glob_id: u64) -> Result<()> {
+/// Permissionless: close the open glob if its time is up, and copy the closed glob's result into its
+/// own `Glob` account so its orders can be delivered.
+pub fn record_glob(ctx: Context<RecordGlob>, glob_id: u64) -> Result<()> {
     let now = Clock::get()?.slot;
     let launch_key = ctx.accounts.launch.key();
+    let program_id = *ctx.program_id;
     let slot_hashes = ctx.accounts.slot_hashes.to_account_info();
     let a = &mut *ctx.accounts;
-    require!(glob_id == a.launch.current_glob_id, GlobberError::WrongGlob);
-    require!(!a.glob.settled, GlobberError::WrongGlob);
-    let settled = advance(&mut a.launch, &launch_key, &mut a.glob, &slot_hashes, now)?;
-    require!(settled, GlobberError::GlobStillOpen);
-    Ok(())
+    advance(&mut a.launch, &launch_key, &slot_hashes, now)?;
+    if !(a.launch.pending_live && a.launch.pending.glob_id == glob_id) {
+        if a.launch.open_live && a.launch.open_glob_id == glob_id {
+            return err!(GlobberError::GlobStillOpen);
+        }
+        return err!(GlobberError::WrongGlob);
+    }
+    let glob = a.glob.to_account_info();
+    let payer = a.payer.to_account_info();
+    let sys = a.system_program.to_account_info();
+    record_pending(&mut a.launch, &launch_key, &glob, &payer, &sys, &program_id, true)?;
+    // The open glob may have run past its close while the slot was occupied.
+    advance(&mut a.launch, &launch_key, &slot_hashes, now)
 }
 
 // ───────────────────────────── claim ─────────────────────────────
@@ -503,13 +552,13 @@ pub struct Claimed {
     pub launch: Pubkey,
     pub glob_id: u64,
     pub owner: Pubkey,
+    pub nonce: u64,
     pub tokens: u64,
     pub quote: u64,
     pub base_refund: u64,
 }
 
 #[derive(Accounts)]
-#[instruction(glob_id: u64)]
 pub struct Claim<'info> {
     /// Anyone may deliver (normally the claim-keeper). Funds only ever go to `owner`.
     pub payer: Signer<'info>,
@@ -520,11 +569,12 @@ pub struct Claim<'info> {
     pub launch: Box<Account<'info, Launch>>,
     #[account(address = launch.mint)]
     pub mint: Box<InterfaceAccount<'info, Mint>>,
-    #[account(mut, seeds = [GLOB_SEED, launch.key().as_ref(), &glob_id.to_le_bytes()], bump = glob.bump)]
-    pub glob: Box<Account<'info, Glob>>,
-    #[account(mut, close = owner, has_one = owner,
-        seeds = [ORDER_SEED, launch.key().as_ref(), &glob_id.to_le_bytes(), owner.key().as_ref()], bump = order.bump)]
+    #[account(mut, close = owner, has_one = owner, has_one = launch,
+        seeds = [ORDER_SEED, launch.key().as_ref(), owner.key().as_ref(), &order.nonce.to_le_bytes()], bump = order.bump)]
     pub order: Box<Account<'info, Order>>,
+    /// Exists only once the order's glob is recorded.
+    #[account(mut, has_one = launch, seeds = [GLOB_SEED, launch.key().as_ref(), &order.glob_id.to_le_bytes()], bump = glob.bump)]
+    pub glob: Box<Account<'info, Glob>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = owner, associated_token::token_program = token_program)]
     pub owner_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, seeds = [BASE_VAULT_SEED, launch.key().as_ref()], bump)]
@@ -534,25 +584,15 @@ pub struct Claim<'info> {
     #[account(mut, seeds = [FEE_VAULT_SEED, launch.key().as_ref()], bump = launch.fee_vault_bump)]
     pub fee_vault: Box<Account<'info, FeeVault>>,
     /// CHECK: receives the glob's rent when its last order is claimed.
-    #[account(mut, address = glob.opener)]
-    pub opener: UncheckedAccount<'info>,
-    /// CHECK: address checked against the SlotHashes sysvar id.
-    #[account(address = SLOT_HASHES_ID)]
-    pub slot_hashes: UncheckedAccount<'info>,
+    #[account(mut, address = glob.recorder)]
+    pub recorder: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token2022>,
 }
 
-pub fn claim(ctx: Context<Claim>, glob_id: u64) -> Result<()> {
-    let now = Clock::get()?.slot;
+pub fn claim(ctx: Context<Claim>) -> Result<()> {
     let launch_key = ctx.accounts.launch.key();
-    let slot_hashes = ctx.accounts.slot_hashes.to_account_info();
     let a = &mut *ctx.accounts;
-    if !a.glob.settled && glob_id == a.launch.current_glob_id {
-        advance(&mut a.launch, &launch_key, &mut a.glob, &slot_hashes, now)?;
-    }
-    require!(a.glob.settled, GlobberError::GlobNotSettled);
-
-    let c = stored_clearing(&a.launch, &a.glob);
+    let c = stored_clearing(&a.launch, &a.glob.result);
     let mint_key = a.launch.mint;
     let seeds: &[&[u8]] = &[LAUNCH_SEED, mint_key.as_ref(), &[a.launch.bump]];
     let signer = &[seeds];
@@ -565,7 +605,8 @@ pub fn claim(ctx: Context<Claim>, glob_id: u64) -> Result<()> {
             // Unfilled quote comes from the trading vault, its unearned fee from the fee vault.
             pay_from_vault(&quote_vault, &owner, f.quote_refund)?;
             pay_from_vault(&fee_vault, &owner, f.fee_refund)?;
-            a.glob.fee_refund_reserved = a.glob.fee_refund_reserved.checked_sub(f.fee_refund).ok_or(GlobberError::Overflow)?;
+            a.glob.result.fee_refund_reserved =
+                a.glob.result.fee_refund_reserved.checked_sub(f.fee_refund).ok_or(GlobberError::Overflow)?;
             a.launch.fees_reserved = a.launch.fees_reserved.checked_sub(f.fee_refund).ok_or(GlobberError::Overflow)?;
             (f.tokens, f.quote_refund + f.fee_refund, 0)
         }
@@ -596,12 +637,20 @@ pub fn claim(ctx: Context<Claim>, glob_id: u64) -> Result<()> {
         )?;
     }
 
-    emit!(Claimed { launch: launch_key, glob_id, owner: a.order.owner, tokens, quote: lamports, base_refund });
+    emit!(Claimed {
+        launch: launch_key,
+        glob_id: a.order.glob_id,
+        owner: a.order.owner,
+        nonce: a.order.nonce,
+        tokens,
+        quote: lamports,
+        base_refund
+    });
 
     a.glob.unclaimed_count = a.glob.unclaimed_count.checked_sub(1).ok_or(GlobberError::Overflow)?;
     if a.glob.unclaimed_count == 0 {
         release_fee_reserve(&mut a.launch, &mut a.glob)?;
-        a.glob.close(a.opener.to_account_info())?;
+        a.glob.close(a.recorder.to_account_info())?;
     }
     Ok(())
 }

@@ -105,6 +105,56 @@ impl<'a> Cur<'a> {
     pub fn key(&mut self) -> Address { Address::try_from(self.take(32)).unwrap() }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GlobAcc {
+    pub glob_id: u64,
+    pub open_slot: u64,
+    pub close_slot: u64,
+    pub buy_total: u64,
+    pub sell_total: u64,
+    pub buy_fee_total: u64,
+    pub fee_refund_reserved: u64,
+    pub order_count: u32,
+    pub cap: u8,
+    pub buy_eff: u64,
+    pub sell_eff: u64,
+    pub price_num: u128,
+    pub price_den: u128,
+    pub tokens_to_buyers: u64,
+    pub quote_to_sellers: u64,
+    /// Only for recorded globs.
+    pub unclaimed_count: u32,
+    pub recorder: Address,
+}
+fn parse_result(c: &mut Cur) -> GlobAcc {
+    GlobAcc {
+        glob_id: c.u64(),
+        open_slot: c.u64(),
+        close_slot: c.u64(),
+        buy_total: c.u64(),
+        sell_total: c.u64(),
+        buy_fee_total: c.u64(),
+        fee_refund_reserved: c.u64(),
+        order_count: c.u32(),
+        cap: c.u8(),
+        buy_eff: c.u64(),
+        sell_eff: c.u64(),
+        price_num: c.u128(),
+        price_den: c.u128(),
+        tokens_to_buyers: c.u64(),
+        quote_to_sellers: c.u64(),
+        ..Default::default()
+    }
+}
+pub fn parse_glob(d: &[u8]) -> GlobAcc {
+    let mut c = Cur::new(d);
+    c.key(); // launch
+    let mut g = parse_result(&mut c);
+    g.unclaimed_count = c.u32();
+    g.recorder = c.key();
+    g
+}
+
 #[derive(Debug, Clone)]
 pub struct LaunchAcc {
     pub status: u8,
@@ -117,9 +167,17 @@ pub struct LaunchAcc {
     pub pool_reserve_amount: u64,
     pub curve_quote: u64,
     pub curve_base: u64,
-    pub current_glob_id: u64,
-    pub current_open_slot: u64,
-    pub current_settled: bool,
+    pub open_live: bool,
+    pub open_glob_id: u64,
+    pub open_slot: u64,
+    pub open_min_slots: u16,
+    pub open_max_slots: u16,
+    pub open_checked_to: u64,
+    pub open_buy_total: u64,
+    pub open_sell_total: u64,
+    pub open_order_count: u32,
+    pub pending_live: bool,
+    pub pending: GlobAcc,
     pub fees_accrued: u64,
     pub fees_reserved: u64,
     pub creator_alloc: u64,
@@ -147,11 +205,20 @@ pub fn parse_launch(d: &[u8]) -> LaunchAcc {
     c.u64(); c.u64();
     let curve_quote = c.u64();
     let curve_base = c.u64();
-    let current_glob_id = c.u64();
-    let current_open_slot = c.u64();
-    c.u16(); c.u16();
-    let current_settled = c.u8() == 1;
-    c.u64();
+    let open_live = c.u8() == 1;
+    let open_glob_id = c.u64();
+    let open_slot = c.u64();
+    let open_min_slots = c.u16();
+    let open_max_slots = c.u16();
+    c.u64(); // open_threshold
+    let open_checked_to = c.u64();
+    let open_buy_total = c.u64();
+    let open_sell_total = c.u64();
+    c.u64(); // open_buy_fee_total
+    let open_order_count = c.u32();
+    let pending_live = c.u8() == 1;
+    let pending = parse_result(&mut c);
+    c.u64(); // created_slot
     let graduated_slot = c.u64();
     let fees_accrued = c.u64();
     let fees_reserved = c.u64();
@@ -164,49 +231,19 @@ pub fn parse_launch(d: &[u8]) -> LaunchAcc {
     let burned_at_graduation = c.u64();
     LaunchAcc {
         status, fee_bps, band_bps, q0, t0, graduation_quote, base_vault_amount, pool_reserve_amount, curve_quote, curve_base,
-        current_glob_id, current_open_slot, current_settled, fees_accrued, fees_reserved, creator_alloc, graduated_slot,
-        creator_claimed, amm_pool, pool_quote_in, pool_base_in, pool_costs, burned_at_graduation,
+        open_live, open_glob_id, open_slot, open_min_slots, open_max_slots, open_checked_to, open_buy_total, open_sell_total,
+        open_order_count, pending_live, pending, fees_accrued, fees_reserved, creator_alloc, graduated_slot, creator_claimed,
+        amm_pool, pool_quote_in, pool_base_in, pool_costs, burned_at_graduation,
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct GlobAcc {
-    pub glob_id: u64,
-    pub open_slot: u64,
-    pub close_slot: u64,
-    pub buy_total: u64,
-    pub sell_total: u64,
-    pub buy_fee_total: u64,
-    pub fee_refund_reserved: u64,
-    pub order_count: u32,
-    pub unclaimed_count: u32,
-    pub settled: bool,
-    pub cap: u8,
-    pub buy_eff: u64,
-    pub sell_eff: u64,
-    pub price_num: u128,
-    pub price_den: u128,
-}
-pub fn parse_glob(d: &[u8]) -> GlobAcc {
+/// (glob_id, nonce) of an Order account.
+pub fn parse_order(d: &[u8]) -> (u64, u64) {
     let mut c = Cur::new(d);
     c.key();
-    GlobAcc {
-        glob_id: c.u64(),
-        open_slot: c.u64(),
-        close_slot: c.u64(),
-        buy_total: c.u64(),
-        sell_total: c.u64(),
-        buy_fee_total: c.u64(),
-        fee_refund_reserved: c.u64(),
-        order_count: c.u32(),
-        unclaimed_count: c.u32(),
-        settled: c.u8() == 1,
-        cap: c.u8(),
-        buy_eff: c.u64(),
-        sell_eff: c.u64(),
-        price_num: c.u128(),
-        price_den: c.u128(),
-    }
+    let g = c.u64();
+    c.key();
+    (g, c.u64())
 }
 
 // ───────────── the environment ─────────────
@@ -216,11 +253,21 @@ pub struct Cfg {
     pub close_threshold: u64,
     pub opening_glob_slots: u16,
     pub min_order_quote: u64,
+    pub opening_max_slots: u16,
+    pub opening_threshold: u64,
 }
 impl Default for Cfg {
     fn default() -> Self {
-        // u64::MAX threshold = every eligible slot closes the glob, so tests know the close slot exactly.
-        Cfg { fee_bps: 50, close_threshold: u64::MAX, opening_glob_slots: 25, min_order_quote: 1_000_000 }
+        // u64::MAX thresholds = every eligible slot closes the glob, so tests know the close slot exactly:
+        // the opening glob closes at open + 24, a normal glob at open + 1.
+        Cfg {
+            fee_bps: 50,
+            close_threshold: u64::MAX,
+            opening_glob_slots: 25,
+            min_order_quote: 1_000_000,
+            opening_max_slots: 150,
+            opening_threshold: u64::MAX,
+        }
     }
 }
 
@@ -293,7 +340,7 @@ impl Env {
     /// Move the clock to `slot` and give every recent slot a SlotHashes entry (newest first).
     pub fn goto(&mut self, slot: u64) {
         self.svm.warp_to_slot(slot);
-        let lo = slot.saturating_sub(100);
+        let lo = slot.saturating_sub(512);
         let entries: Vec<(u64, Hash)> = (lo..slot).rev().map(|s| (s, Hash::new_from_array(sha(&[b"slot", &s.to_le_bytes()])))).collect();
         self.svm.set_sysvar(&SlotHashes::new(&entries));
         self.svm.expire_blockhash();
@@ -303,13 +350,18 @@ impl Env {
     }
 
     pub fn send(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> Result<(), String> {
+        self.send_cu(ixs, signers).map(|_| ())
+    }
+
+    /// Send and return the compute units the transaction consumed.
+    pub fn send_cu(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> Result<u64, String> {
         let mut all = vec![Instruction::new_with_bytes(compute_budget(), &Enc::default().u8(2).u32(1_400_000).0, vec![])];
         all.extend_from_slice(ixs);
         let msg = Message::new(&all, Some(&signers[0].pubkey()));
         let tx = Transaction::new(signers, msg, self.svm.latest_blockhash());
         let r = self.svm.send_transaction(tx);
         self.svm.expire_blockhash();
-        r.map(|_| ()).map_err(|e| format!("{:?}\n{}", e.err, e.meta.logs.join("\n")))
+        r.map(|m| m.compute_units_consumed).map_err(|e| format!("{:?}\n{}", e.err, e.meta.logs.join("\n")))
     }
 
     pub fn lamports(&self, a: &Address) -> u64 {
@@ -337,8 +389,11 @@ impl Env {
     pub fn pool_vault(&self) -> Address { pda(&[b"pool_vault", self.launch.as_ref()]) }
     pub fn vesting_vault(&self) -> Address { pda(&[b"vesting_vault", self.launch.as_ref()]) }
     pub fn glob(&self, id: u64) -> Address { pda(&[b"glob", self.launch.as_ref(), &id.to_le_bytes()]) }
-    pub fn order(&self, id: u64, owner: &Address) -> Address {
-        pda(&[b"order", self.launch.as_ref(), &id.to_le_bytes(), owner.as_ref()])
+    pub fn order(&self, owner: &Address, nonce: u64) -> Address {
+        pda(&[b"order", self.launch.as_ref(), owner.as_ref(), &nonce.to_le_bytes()])
+    }
+    pub fn order_acc(&self, owner: &Address, nonce: u64) -> Option<(u64, u64)> {
+        self.svm.get_account(&self.order(owner, nonce)).filter(|a| a.lamports > 0 && a.data.len() > 8).map(|a| parse_order(&a.data))
     }
     pub fn ata(&self, owner: &Address) -> Address {
         Address::find_program_address(&[owner.as_ref(), token_2022().as_ref(), self.mint.as_ref()], &ata_program()).0
@@ -370,7 +425,8 @@ impl Env {
         let pd = Address::find_program_address(&[program_id().as_ref()], &loader_v3()).0;
         let data = Enc(disc("initialize_config"))
             .key(&self.ops).u16(cfg.fee_bps).u32(15_000).u32(60_000).u16(2).u16(6)
-            .u64(cfg.close_threshold).u16(cfg.opening_glob_slots).u64(cfg.min_order_quote).u16(1_000).u16(200).u16(5_000).0;
+            .u64(cfg.close_threshold).u16(cfg.opening_glob_slots).u64(cfg.min_order_quote).u16(1_000).u16(200).u16(5_000)
+            .u16(cfg.opening_max_slots).u64(cfg.opening_threshold).0;
         Instruction::new_with_bytes(program_id(), &data, vec![
             AccountMeta::new(self.admin.pubkey(), true),
             AccountMeta::new(self.config(), false),
@@ -403,7 +459,6 @@ impl Env {
             AccountMeta::new_readonly(self.pool_authority(), false),
             AccountMeta::new(self.pool_vault(), false),
             AccountMeta::new(self.vesting_vault(), false),
-            AccountMeta::new(self.glob(0), false),
             AccountMeta::new_readonly(token_2022(), false),
             AccountMeta::new_readonly(system_program(), false),
         ]);
@@ -411,20 +466,26 @@ impl Env {
         self.send(&[ix], &[&creator, &mint])
     }
 
-    pub fn ix_place(&self, user: &Address, glob_id: u64, side: &Side, amount: u64, limit: Option<(u64, u64)>, with_prev: bool) -> Instruction {
-        let mut e = Enc(disc("place_order")).u64(glob_id).u8(matches!(side, Side::Sell) as u8).u64(amount);
+    /// `record`: pass glob `record`'s PDA so the order records it if it is the pending one.
+    pub fn ix_place(&self, user: &Address, nonce: u64, side: &Side, amount: u64, limit: Option<(u64, u64)>, deadline: Option<u64>, record: Option<u64>) -> Instruction {
+        let mut e = Enc(disc("place_order")).u64(nonce).u8(matches!(side, Side::Sell) as u8).u64(amount);
         e = match limit {
             None => e.u8(0),
             Some((q, b)) => e.u8(1).u64(q).u64(b),
         };
-        let prev = if with_prev { AccountMeta::new(self.glob(glob_id - 1), false) } else { AccountMeta::new_readonly(program_id(), false) };
+        e = match deadline {
+            None => e.u8(0),
+            Some(d) => e.u8(1).u64(d),
+        };
+        let rec = match record {
+            Some(g) => AccountMeta::new(self.glob(g), false),
+            None => AccountMeta::new_readonly(program_id(), false), // Anchor's "None" for an optional account
+        };
         Instruction::new_with_bytes(program_id(), &e.0, vec![
             AccountMeta::new(*user, true),
             AccountMeta::new(self.launch, false),
             AccountMeta::new_readonly(self.mint, false),
-            AccountMeta::new(self.glob(glob_id), false),
-            prev,
-            AccountMeta::new(self.order(glob_id, user), false),
+            AccountMeta::new(self.order(user, nonce), false),
             AccountMeta::new(self.ata(user), false),
             AccountMeta::new(self.base_vault(), false),
             AccountMeta::new(self.quote_vault(), false),
@@ -433,31 +494,33 @@ impl Env {
             AccountMeta::new_readonly(token_2022(), false),
             AccountMeta::new_readonly(ata_program(), false),
             AccountMeta::new_readonly(system_program(), false),
+            rec,
         ])
     }
 
-    pub fn ix_settle(&self, glob_id: u64) -> Instruction {
-        Instruction::new_with_bytes(program_id(), &Enc(disc("settle_glob")).u64(glob_id).0, vec![
+    pub fn ix_record(&self, payer: &Address, glob_id: u64) -> Instruction {
+        Instruction::new_with_bytes(program_id(), &Enc(disc("record_glob")).u64(glob_id).0, vec![
+            AccountMeta::new(*payer, true),
             AccountMeta::new(self.launch, false),
             AccountMeta::new(self.glob(glob_id), false),
             AccountMeta::new_readonly(slot_hashes_id(), false),
+            AccountMeta::new_readonly(system_program(), false),
         ])
     }
 
-    pub fn ix_claim(&self, payer: &Address, owner: &Address, glob_id: u64, opener: &Address) -> Instruction {
-        Instruction::new_with_bytes(program_id(), &Enc(disc("claim")).u64(glob_id).0, vec![
+    pub fn ix_claim(&self, payer: &Address, owner: &Address, nonce: u64, glob_id: u64, recorder: &Address) -> Instruction {
+        Instruction::new_with_bytes(program_id(), &disc("claim"), vec![
             AccountMeta::new_readonly(*payer, true),
             AccountMeta::new(*owner, false),
             AccountMeta::new(self.launch, false),
             AccountMeta::new_readonly(self.mint, false),
+            AccountMeta::new(self.order(owner, nonce), false),
             AccountMeta::new(self.glob(glob_id), false),
-            AccountMeta::new(self.order(glob_id, owner), false),
             AccountMeta::new(self.ata(owner), false),
             AccountMeta::new(self.base_vault(), false),
             AccountMeta::new(self.quote_vault(), false),
             AccountMeta::new(self.fee_vault(), false),
-            AccountMeta::new(*opener, false),
-            AccountMeta::new_readonly(slot_hashes_id(), false),
+            AccountMeta::new(*recorder, false),
             AccountMeta::new_readonly(token_2022(), false),
         ])
     }
@@ -564,6 +627,7 @@ impl Env {
 #[derive(Clone, Copy, Debug)]
 pub struct ModelOrder {
     pub user: usize,
+    pub nonce: u64,
     pub buy: bool,
     pub amount: u64,
     pub fee: u64,
@@ -595,19 +659,13 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn place(&mut self, glob_id: u64, user: usize, buy: bool, amount: u64) {
+    pub fn place(&mut self, glob_id: u64, user: usize, nonce: u64, buy: bool, amount: u64) {
         let fee = if buy { buy_fee(amount, self.fee_bps) } else { 0 };
         self.fees_charged += fee;
         if !buy {
             self.sells_escrowed += amount;
         }
-        let v = self.open.entry(glob_id).or_default();
-        if let Some(o) = v.iter_mut().find(|o| o.user == user) {
-            o.amount += amount;
-            o.fee += fee;
-        } else {
-            v.push(ModelOrder { user, buy, amount, fee });
-        }
+        self.open.entry(glob_id).or_default().push(ModelOrder { user, nonce, buy, amount, fee });
     }
 
     pub fn settle(&mut self, glob_id: u64) -> Option<Clearing> {
@@ -641,10 +699,10 @@ impl Model {
     }
 
     /// Returns (tokens, lamports to owner) the owner should receive.
-    pub fn claim(&mut self, glob_id: u64, user: usize) -> (u64, u64) {
+    pub fn claim(&mut self, glob_id: u64, nonce: u64) -> (u64, u64) {
         let fee_bps = self.fee_bps;
         let (c, orders) = self.settled.get_mut(&glob_id).unwrap();
-        let i = orders.iter().position(|o| o.user == user).unwrap();
+        let i = orders.iter().position(|o| o.nonce == nonce).unwrap();
         let o = orders.remove(i);
         let r = if o.buy {
             let f = buyer_fill(c, o.amount, o.fee).unwrap();

@@ -1,16 +1,29 @@
-# Globber — Specification v0.2
+# Globber — Specification v0.3
 
-Status: **v0.1 reviewed by David; v0.2 incorporates his decisions** (handoff section "Decisions after SPEC.md v0.1").
+Status: **v0.3 approved by David (2026-12-05)** with two changes from the section 14 proposal (a random opening glob;
+limit and deadline on by default in every client). Built and tested: 21 LiteSVM tests pass, and the program is
+deployed on devnet. Section 14 records why v0.3 exists and what changed.
 The clearing-math crate (deliverable 2, `crates/globber-math`) implements section 6 and is **compiled and tested**:
-20 tests, about 230,000 random globs and 300 simulated launches. The on-chain program (deliverable 3, minus graduation) is
-**compiled and tested in LiteSVM**, including graduation into the real Raydium CPMM program (deliverable 4).
-Nothing is deployed.
-Date: 2026-12-03. Author: Claude Code for Ooze Labs. Owner: David.
+20 tests, about 230,000 random globs and 300 simulated launches.
+Date: 2026-12-05. Author: Claude Code for Ooze Labs. Owner: David.
 
 Sections 1–2 are plain language. Sections 3 onward are the engineering spec. Section 12 records the resolved
-decisions and the few small calls made while writing v0.2.
+decisions.
 
-**What changed from v0.1:**
+**What changed from v0.2 (section 14):**
+- **Orders never name a glob.** An order joins whatever glob is open when its transaction lands. A landed order is
+  never rejected for timing.
+- The open glob's running totals live in `Launch`. A closed glob's result is copied into its own `Glob` account by
+  `record_glob` (or by the next order), and deleted by its last claim.
+- Orders are keyed by a client-chosen nonce, so a retry can't place the same order twice.
+- A per-order deadline slot.
+- Limit and deadline are on by default in every client (5.2).
+- The opening glob is random: at least 25 slots, then a 1-in-60 chance per slot, at most 150 (about 30 s on
+  average). Nobody knows its last safe slot.
+- One user may place several orders, on either side, in the same glob.
+- The keeper alerts when a closed glob stays unrecorded.
+
+**What changed from v0.1 to v0.2:**
 - Optional per-glob price band (6.7).
 - Per-order max/min price (6.8).
 - Automatic delivery by a claim-keeper (5.1).
@@ -163,11 +176,13 @@ create_launch ──► opening glob ──► glob, glob, glob ... ──► gr
 1. **Create.** The creator creates the token and the launch. They get no buy in the same transaction. If they want
    supply, they place an order in the opening glob like anyone else, or take an optional, publicly visible, vested
    allocation.
-2. **Place order.** Buy = deposit SOL into escrow. Sell = deposit tokens into escrow. Nothing fills yet. Optionally
-   set a max price (buy) or min price (sell). The order is rejected if the glob is already past it.
+2. **Place order.** Buy = deposit SOL into escrow. Sell = deposit tokens into escrow. Nothing fills yet. The order
+   joins whatever glob is open when it lands. The app always sets a max price (buy) or min price (sell) and a
+   deadline: the order is rejected if the glob is already past the price, or if it lands after the deadline.
 3. **Close.** A glob closes at a slot nobody can know in advance (section 7).
 4. **Settle.** The first instruction that touches the launch after the close computes the glob's single clearing
-   price. A permissionless `settle_glob` exists so nobody ever waits on someone else trading.
+   price, and the curve moves. Usually that is the next order. A permissionless `record_glob` does it too, and copies
+   the result into the glob's own account for delivery, so nobody ever waits on someone else trading.
 5. **Delivery (automatic).** Ooze Labs' claim-keeper delivers every order's tokens or SOL, plus any refund, to the
    owner's own wallet a moment after the glob settles. If the keeper is down, your next order delivers your previous
    one, or you can press "claim" yourself. To users it feels like pump.fun with a 1–2 second delay.
@@ -192,7 +207,9 @@ create_launch ──► opening glob ──► glob, glob, glob ... ──► gr
 | `min/max_price_multiple_bps` | bounds on curve slope M | 15000–60000 (1.5×–6×) |
 | `glob_min_slots / glob_max_slots` | glob length bounds | 2 / 6 |
 | `close_prob_q` (u64 threshold) | per-slot close probability once past min | 2^63 (q = 1/2) |
-| `opening_glob_slots` | minimum length of a launch's first glob | 25 (~10 s) |
+| `opening_glob_slots` | guaranteed minimum length of a launch's first glob | 25 (~10 s) |
+| `opening_max_slots` | maximum length of the first glob (≤ 400) | 150 (~60 s) |
+| `opening_close_threshold` (u64) | per-slot close probability of the first glob, once past its minimum | 2^64/60 (q = 1/60) |
 | `min_order_quote / min_order_base` | dust floor | 0.001 SOL / equivalent |
 | `max_creator_alloc_bps` | cap on creator allocation | 1000 (10%) |
 | `min/max_band_bps` | allowed range when a creator turns the price band on | 200–5000 (2%–50%) |
@@ -256,49 +273,57 @@ Section 3.1 fields. About 400 bytes.
 ### 4.2 `Launch` — seeds `["launch", mint]`
 | Field | Notes |
 |---|---|
-| mint, quote_mint, creator | |
-| params snapshot | fee_bps, band_bps, glob bounds, q, opening slots, G, M, Q0, T0, C, min orders |
-| `virtual_quote` Q, `virtual_base` T | current curve state (u64) |
+| mint, creator | |
+| params snapshot | fee_bps, band_bps, glob bounds, q, G, M, Q0, T0, C, min orders |
+| `curve_quote` Q, `curve_base` T | current curve state (u64) |
 | `status` | `Curve`, `Graduating`, `Graduated` |
-| `current_glob_id`, `current_glob_open_slot` | |
-| `last_settled_glob_id` | |
+| **open glob** | `open_live`, `open_glob_id`, `open_slot`, its min/max length and close threshold, `open_checked_to` (slots below it already checked, a cache), and the running totals: buy total B, sell total S, buy-fee total, order count |
+| **pending result** | `pending_live` plus one `GlobResult` (below): the glob that closed but is not yet copied into its `Glob` account. **At most one.** |
 | `created_slot`, `graduated_slot` | |
 | `fees_accrued`, `fees_reserved` | fee-vault bookkeeping: fees earned and sweepable, and buy fees that may still be refunded |
 | `creator_alloc`, `creator_claimed` | vesting state |
-| vault addresses, bumps | |
+| bumps, graduation record | pool address, quote and base deposited, Raydium costs, tokens burned |
 
-About 350 bytes, roughly 0.0033 SOL rent, paid by the creator.
+484 bytes, roughly 0.0043 SOL rent, paid by the creator. A fixed size forever.
 
 ### 4.3 `Glob` — seeds `["glob", launch, glob_id_le]`
+Holds one closed glob's **result**, for claims. A `GlobResult` is:
+
 | Field | Notes |
 |---|---|
-| `glob_id`, `open_slot`, `close_slot` | `close_slot` is recorded at settle (0 = closed by max length, exact slot not needed) |
-| `total_buy_quote` B, `total_sell_base` S | u64, checked adds |
-| `buy_fee_total` | fees escrowed with buys |
-| `order_count`, `unclaimed_count` | |
-| `settled`, `graduates`, `band_capped` | `graduates` = this glob crossed the graduation target |
-| `price_num` Pn, `price_den` Pd | u128. The clearing price is Pn/Pd quote per base unit |
+| `glob_id`, `open_slot`, `close_slot` | `close_slot` = the slot the close rule picked (section 7) |
+| `buy_total` B, `sell_total` S, `buy_fee_total` | |
+| `fee_refund_reserved` | buy fees set aside for refunds on the unfilled part (capped globs only) |
+| `order_count` | |
+| `cap` | 0 none, 1 band on buys, 2 band on sells, 3 graduation |
 | `effective_buy` B_e, `effective_sell` S_e | equal B and S unless a cap applied (6.7) |
-| `opener` | payer of this account's rent, refunded when it closes |
+| `price_num` Pn, `price_den` Pd | u128. The clearing price is Pn/Pd quote per base unit |
+| `tokens_to_buyers`, `quote_to_sellers` | |
 
-About 200 bytes, roughly 0.0023 SOL rent.
+The `Glob` account adds `unclaimed_count` and `recorder`, the payer of its rent. 202 bytes, roughly 0.0023 SOL rent.
 
-**Change from the handoff's suggested ring buffer, with justification.** A fixed ring of recent globs must either
-overwrite globs that still have unclaimed orders, which strands those claims, or stop the launch until stragglers
-claim, which lets one user freeze trading by never claiming. Instead each glob is its own PDA. The first order in a
-glob pays its rent. The last claim closes it and refunds the opener. Storage stays bounded by live, unclaimed globs,
-and nobody can freeze trading.
+**Lifecycle.** The account doesn't exist while the glob is open. When the glob closes, its result is computed in
+`Launch` (and the curve moves) and waits in `Launch.pending`. `record_glob`, or the next order that passes the account,
+creates the `Glob` account from it. Whoever records fronts the rent. The last claim deletes the account and refunds
+the recorder. Usually zero to two `Glob` accounts exist per launch. Nothing grows forever; the chain's own transaction
+history is the permanent record.
 
-### 4.4 `Order` — seeds `["order", launch, glob_id_le, owner]`
+**No ring buffer (D16, still holds).** A fixed ring of recent globs must either overwrite globs that still have
+unclaimed orders, which strands those claims, or stop the launch until stragglers claim, which lets one user freeze
+trading by never claiming. Per-glob accounts avoid both.
+
+### 4.4 `Order` — seeds `["order", launch, owner, nonce_le]`
 | Field | Notes |
 |---|---|
-| owner, glob_id, side (Buy/Sell) | One order per user per glob. Top-ups on the same side add to it. The opposite side in the same glob is rejected because it is pointless at one price. |
+| owner, `nonce` | the client picks the nonce (a random u64). **The same nonce can't be used twice**, so re-sending an order after a timeout can't create a second one |
+| `glob_id` | the glob the order actually joined |
+| side (Buy/Sell) | a user may place several orders in one glob, on either side. Each fills on its own at the same price |
 | `amount` | quote for buys (net of fee), base for sells |
 | `fee_paid` | buys only |
 
-A limit price is checked at placement only and is not stored (6.8).
+A limit price and deadline are checked at placement only and are not stored (5.2, 6.8).
 
-About 100 bytes, roughly 0.0016 SOL rent, paid by the user and **refunded at claim** when the account closes.
+106 bytes, roughly 0.0016 SOL rent, paid by the user and **refunded at claim** when the account closes.
 
 ### 4.5 Vaults (token accounts owned by the launch PDA)
 - `quote_vault` (the **trading vault**): curve real reserves, buy escrow, seller proceeds owed and buyer refunds owed.
@@ -328,23 +353,27 @@ Keeping pool and vesting tokens in separate vaults is what makes the solvency pr
 
 ## 5. Instructions
 
-Every instruction that takes a `Launch` first runs **`advance()`**:
+`place_order` and `record_glob` first run **`advance()`**:
 
 ```
 advance(launch, now_slot):
-    if current glob exists and is closed at now_slot (section 7) and not settled:
-        settle it (section 6), possibly setting status = Graduating
+    if a glob is open, it has closed at now_slot (section 7), and the pending slot is empty:
+        settle it in Launch (section 6): the curve moves, the price is final,
+        its result goes into Launch.pending, possibly setting status = Graduating
+    if the pending slot is occupied, do nothing: the open glob simply stays open (14.4)
 ```
 
 This is the lazy settlement. Whoever touches the launch first after a close pays the small, constant settlement cost.
+It never fails because of timing, so the close always sticks.
 
 | Instruction | Who | What |
 |---|---|---|
 | `initialize_config` / `update_config` | admin | set global config. Affects future launches only |
-| `create_launch(params)` | anyone (the creator) | Validates params against config and derives Q0, T0 and vault amounts. Creates the mint with **mint authority revoked after minting N** and no freeze authority. Writes metadata. Funds the vaults. Sets the opening glob to start at the creation slot with length ≥ `opening_glob_slots`. **Does not accept an order.** |
-| `place_order(glob_id, side, amount, limit?)` | anyone | `advance()`. Rejects if status ≠ Curve. Rejects if `glob_id` ≠ the current open glob (stale tag means "retry", D11). Opens a new glob if the previous one closed. If `limit` is set, rejects when the indicative clearing price is past it (6.8). Escrows the funds: for buys, amount + fee, with the fee recorded. Creates the buyer's token account if missing, paid by the buyer, so delivery never has to. Adds to the glob totals and creates or tops up the `Order`. Enforces the minimum order size. **Previous-order fallback (5.1):** the client puts a `claim` for the caller's previous unclaimed order in front of `place_order` in the **same transaction**. One signature, and it is atomic. This avoids extra optional accounts and duplicate-account hazards inside `place_order`. |
-| `settle_glob(glob_id)` | anyone | `advance()` only. Lets a keeper or claimant settle without trading. |
-| `claim(glob_id, owner)` | **anyone** (normally the claim-keeper) | `advance()`. Requires the glob settled. Pays the fill and refund (section 6.5) **only to `owner`'s own wallet and token account**. The program checks both. Closes the `Order` (rent to owner) and decrements `unclaimed_count`. If zero, closes the `Glob` (rent to opener). Several claims fit in one transaction. |
+| `migrate_config` | admin | one-time resize of a v0.2 config account to v0.3, then writes the config. Affects future launches only |
+| `create_launch(params)` | anyone (the creator) | Validates params against config and derives Q0, T0 and vault amounts. Creates the mint with **mint authority revoked after minting N** and no freeze authority. Writes metadata. Funds the vaults. Opens the opening glob at the creation slot with its own length rule (7.1). **Does not accept an order.** |
+| `place_order(nonce, side, amount, limit?, deadline_slot?)` | anyone | Rejects if `deadline_slot` is set and has passed (first, before anything else). `advance()`. If the optional `Glob` account passed is the pending glob's, records it (the user fronts the rent and gets it back at the last claim). A wrong or missing account is **ignored, never an error**. Rejects if status ≠ Curve. **Joins the open glob, or opens the next one at this slot.** If `limit` is set, rejects when the indicative clearing price is past it (6.8). Escrows the funds: for buys, amount + fee, with the fee recorded. Creates the buyer's token account if missing, paid by the buyer, so delivery never has to. Adds to the open glob's totals in `Launch` and creates the `Order`. Enforces the minimum order size. **Never rejected for timing.** **Previous-order fallback (5.1):** the client can put a `claim` for the caller's previous order in the same transaction, after `place_order` (which can record that order's glob first). One signature, and it is atomic. |
+| `record_glob(glob_id)` | anyone (normally the claim-keeper) | `advance()`. Requires `glob_id` to be the pending glob (`GlobStillOpen` if it is the open one). Creates its `Glob` account from `Launch.pending` (the payer fronts the rent), empties the pending slot, then `advance()` again in case the open glob had run past its close. Works even if someone pre-funded the account's address. |
+| `claim(order)` | **anyone** (normally the claim-keeper) | Requires the order's glob recorded. Pays the fill and refund (section 6.5) **only to `owner`'s own wallet and token account**. The program checks both. Closes the `Order` (rent to owner) and decrements `unclaimed_count`. If zero, closes the `Glob` (rent to the recorder). Several claims fit in one transaction. |
 | `graduate` | anyone | Requires status = Graduating. Creates the AMM pool by CPI with the real quote (minus pool-creation costs) and the computed pool base. Burns LP tokens. Burns any unneeded pool-reserve tokens. Sets status = Graduated. Outstanding claims keep working. |
 | `claim_vested` | creator | Nothing until `graduated_slot` + cliff, then linear over `vest_duration_slots` (10). Fails before graduation. |
 | `sweep_fees` | anyone | Moves `fees_accrued` to `ops_account`. |
@@ -358,17 +387,35 @@ Your price isn't known until your glob closes, so the tokens can't be handed ove
 order. Delivery is a second step, and users should never have to do it.
 
 - **Ooze Labs claim-keeper (default path).** An off-chain service watches every active launch. As soon as a glob
-  closes it sends `settle_glob`, then `claim` for every order in that glob, batched several per transaction. It pays
-  only transaction fees, about 5,000 lamports per signature shared across the batch. The 0.5% fee covers it easily.
+  closes it sends `record_glob`, then `claim` for every order in that glob, batched several per transaction. It pays
+  transaction fees, about 5,000 lamports per signature shared across the batch, and fronts each `Glob` account's rent
+  for a few seconds. The 0.5% fee covers it easily.
+- **Alerts.** The keeper raises an alert if a closed glob stays unrecorded, or the open glob overruns its maximum
+  length, by more than 10 slots. That is a monitoring signal, not a safety mechanism: nothing is at risk then, the open
+  glob just runs long, and anyone can record.
 - **The keeper can't steal.** `claim` pays only to the order owner's own wallet and token account, enforced
   on-chain. The keeper never holds user funds or keys. It needs only a small hot wallet for transaction fees.
-- **Anyone can run a keeper.** `claim` and `settle_glob` are permissionless. If Ooze Labs' keeper stops, any third
+- **Anyone can run a keeper.** `claim` and `record_glob` are permissionless. If Ooze Labs' keeper stops, any third
   party or the web UI can do the same job.
-- **Fallback 1:** a user's next `place_order` on the same launch claims their previous order inline.
+- **Fallback 1:** a user's next order records the pending glob (passing its account) and claims their previous order
+  in the same transaction.
 - **Fallback 2:** a "claim" button in the UI calls `claim` directly.
 - **Target:** tokens land about 1–2 slots after the glob closes, so 1–3 seconds after placing in the typical case.
 - **After graduation** there are no new orders. The keeper delivers any curve orders still outstanding, then has
   nothing left to do for that launch.
+
+### 5.2 Client defaults: limit and deadline on (decided)
+
+Under v0.3 a slow transaction joins whatever glob is open when it lands, possibly at a very different price. A limit
+price and a deadline are what protect against that, so **every client sets both by default**: the site, the keeper's
+own tools, any bot Ooze Labs ships, and the simulation.
+- **Limit:** the glob's expected price with this order in it (the client runs the same clearing math on the open
+  glob's current totals), plus a default slippage for buys or minus it for sells, like pump.fun's slippage setting.
+  The user can loosen it.
+- **Deadline:** a slot, enforced on-chain: the current slot plus 75–150 slots (about 30–60 s). The UI says plainly
+  that a transaction that lands later expires instead of executing at whatever the price is then.
+- Both are checked when the order lands. A rejected order leaves nothing behind (no account, no escrow), because a
+  failed Solana transaction changes nothing.
 
 ---
 
@@ -599,7 +646,13 @@ At placement the program runs the full clearing function (6.3–6.7, including a
 glob's **current totals plus this order**. It rejects the order if the resulting price Pn/Pd is past the limit,
 compared exactly as Pn·limit_base vs limit_quote·Pd with a 256-bit product.
 
-What it protects: you never walk into a glob that is already priced past your limit.
+What it protects: you never walk into a glob that is already priced past your limit. A buy limit is a maximum price,
+a sell limit a minimum. Both are compared against the price the glob would clear at, counting this order and every
+order already in the glob, at the moment the order lands.
+
+Quantity: every admitted order fills in full at the clearing price, except in a capped glob (band or graduation,
+6.7), where the capped side fills pro rata and the unfilled part is refunded at claim.
+
 What it doesn't protect: orders that arrive **later in the same glob** can still push the price past your limit
 before it closes. Only the band bounds that. The limit isn't re-checked at settlement, because an order's eligibility
 would then depend on the price, which depends on eligibility. That can't be solved in one pass (T11).
@@ -636,8 +689,9 @@ comparison. All arithmetic is checked, and an overflow aborts the transaction in
 ## 7. Randomness: when does a glob close?
 
 ### 7.1 Rule (v1, as agreed)
-Glob g opens at slot o, the slot of its first order. For the opening glob, o is the creation slot, and min length is
-`opening_glob_slots`. It closes at slot c, defined as:
+Glob g opens at slot o, the slot of its first order. For the opening glob, o is the creation slot, and it uses its own
+min, max and threshold (`opening_glob_slots`, `opening_max_slots`, `opening_close_threshold`). It closes at slot c,
+defined as:
 
 ```
 c = the first slot ≥ o + min − 1 that was not skipped and whose hash h satisfies
@@ -667,6 +721,19 @@ exact API depends on the crate version and will be confirmed in deliverable 3.
 
 **Expected length** with min 2, max 6, q = 1/2: about 2.9 slots, roughly 1.2 s. The chance of a forced close at max is
 1/16.
+
+**Opening glob (v0.3, D19).** Min 25, then q = 1/60 per slot, max 150: about 77 slots on average (~31 s). A quarter
+close by slot 42 (~17 s), half by 66 (~26 s), three quarters by 107 (~43 s), and 12% run to the forced close at 150
+(~60 s). Because the close is memoryless, waiting is never safe: at any slot past the minimum, the glob closes before
+the next one with probability 1/60. A bot that waits to see the whole launch's demand before joining risks missing
+the batch. A fixed 75-slot window would have given it a known last safe slot.
+
+**Cache.** `Launch.open_checked_to` remembers the slots already checked. Hashes never change, so each instruction only
+checks the slots that are new since the last one. The worst case, checking a whole 150-slot opening glob at once, costs
+about 113k compute units (measured in LiteSVM).
+
+**Late settlement.** If a glob's close slot passes while the previous glob still waits to be recorded (14.4), it
+settles when that one is recorded, with the close slot the rule picked. Orders that landed in between are in it.
 
 ### 7.2 Interface
 ```rust
@@ -852,7 +919,8 @@ validators; name not decided):
 
 ## 10. Creator rules
 - `create_launch` creates the mint, metadata and launch. It cannot place an order.
-- The **opening glob** is at least `opening_glob_slots` long (default 25 slots, about 10 s), so the creator's own
+- The **opening glob** is at least `opening_glob_slots` long (default 25 slots, about 10 s, then a random close
+  averaging about 30 s; 7.1), so the creator's own
   order in the same block has no edge. The launch is publicly visible and everyone can join the first glob at the same
   price.
 - Optional creator allocation of up to `max_creator_alloc_bps`. It sits in `vesting_vault`, shown publicly, and is
@@ -872,9 +940,9 @@ validators; name not decided):
 | **T2** | **Slot-hash grinding / leader control** | See 7.3. The leader of the closing slot can pick the close and sees all glob orders. With 4-slot leader windows, that is often one entity for the whole glob. | Documented and accepted. Per-launch hash mixing. No VRF (7.4). A future Ooze beacon (7.5). The leader still can't get a better price than other glob members, only information and timing. |
 | **T3** | **Graduation dump** | After graduation, trading is continuous. The first sellers on the AMM get the best exit, the same race Globber removes from the curve. Buyers in the crossing glob paid p*, below the pool's opening price, so they have an immediate incentive to sell. | Pool opens at the curve's final spot (no arbitrage gap). Deep pool from a gentle curve (37% of supply at 3×). The race itself is outside Globber's control. State it publicly. No `open_time` delay (D8). |
 | **T4** | **Whale concentration** | One buyer can take a large share of the supply. Per-wallet caps don't work because sybils beat them. | Public display: top holders, each glob's largest order share, and any creator allocation. Uniform pricing means a whale pays the same price their buying causes for everyone, with no first-in discount. |
-| **T5** | **Settlement griefing** | Someone refuses to settle, or spams to delay settlement. | Settlement is lazy, permissionless and constant-cost. Closing needs no crank. Forced close at max length needs no randomness. `claim` itself settles. Spamming `place_order` costs fees, rent and the minimum order size. |
-| **T6** | **Rent / account bloat** | One `Order` per user per glob, plus one `Glob` per glob. | Users pay their own `Order` rent and get it back at claim. The glob opener pays `Glob` rent and gets it back when the last order claims. Unclaimed orders keep only their owner's rent locked. Minimum order size stops dust orders. |
-| T7 | Throughput | Every `place_order` write-locks the launch and its current glob. Solana limits compute per writable account per block, so one launch can take a few hundred orders per slot. | Same limit pump.fun has with its curve account. Keep `place_order` small. Measure compute in deliverable 3. |
+| **T5** | **Settlement griefing** | Someone refuses to settle, or spams to delay settlement. | Settlement is lazy, permissionless and constant-cost. Closing needs no crank. Forced close at max length needs no randomness. Every order closes a due glob itself, and that close always sticks (v0.3). Spamming `place_order` costs fees, rent and the minimum order size. |
+| **T6** | **Rent / account bloat** | One `Order` per order, plus one `Glob` per closed glob with undelivered orders. | Users pay their own `Order` rent and get it back at claim. The recorder fronts `Glob` rent and gets it back when the last order claims. `Launch` is a fixed size. Unclaimed orders keep only their owner's rent locked. Minimum order size stops dust orders. |
+| T7 | Throughput | Every `place_order` write-locks the launch account. That is the one serialization point, as in v0.2 (dropping the per-glob account removes an account, not the contention). Solana limits compute per writable account per block (about 12M CU), so one launch can take roughly 250 orders per block at ~45k CU each. | Same limit pump.fun has with its curve account. Measured in LiteSVM: ~45k CU for a normal order, ~55k when it also closes and records a glob, ~113k worst case (7.1). Still to measure: throughput under real concurrent load. |
 | T8 | Creator edge at launch | Creator sees the mint first. | Opening glob length (section 10). No create-and-buy. |
 | T9 | Admin / upgrade key | The program upgrade authority could change anything, including escrow handling. | Config admin can't touch funds or existing launches. Upgrade authority: multisig before mainnet, and consider freezing after an audit (decision D13). |
 | T10 | Rounding / overflow | Bugs here create or destroy value. | Floor every payout and round the curve in its own favor (Lemmas 1–2). Checked math. Bounds in 6.11. Property tests in deliverable 2. |
@@ -883,6 +951,8 @@ validators; name not decided):
 | T13 | **Regulatory** | Launchpads that take public deposits draw regulatory attention in several jurisdictions. | Noted, not assessed. This spec offers no legal conclusions. Get advice before mainnet. |
 | **T14** | **Priority-fee race to land in an earlier glob** | Each coin has one writable launch account and one current glob account, and Solana limits writes per account per block (T7). On a hot launch more orders arrive than fit, and validators admit higher priority fees first. **Within a glob position is worthless, but across globs being earlier is worth the price step between this glob and the next.** So in a frenzy people will pay to land one glob earlier. No launchpad can remove the block limit. | Globber shrinks the prize: from "the cheapest price on the whole curve" (pump.fun) to "one glob's price step". **The optional band caps that step at β** (e.g. 10%), which caps what the race is worth. With the band off, the step is unbounded in a frenzy. |
 | T15 | Claim-keeper outage | Ooze Labs' keeper stops, so delivery stops. | Funds are never at risk, only delayed. `claim` is permissionless, so anyone or the UI can claim. A user's next order claims their previous one. |
+| T17 | Recording stalls | Nobody records a closed glob (keeper down, no client passing the account). | **Can't block trading:** orders keep landing; the open glob just runs past its max until someone records (14.4). Anyone can record, and every order can. The keeper alerts after 10 slots. Pre-funding a `Glob` address to block its creation doesn't work (tested). |
+| T18 | Late landing | A transaction that takes ~20 s to land joins a much later glob, at a different price. | The user's limit price and deadline (5.2), on by default in every client. A rejected order leaves nothing behind. |
 | T16 | Graduation griefing and pool fragmentation | Anyone holding the coin can create a COIN/SOL Raydium pool (at Raydium's canonical address, or any other) before graduation, at a price of their choosing. | **Can't block graduation:** Globber's pool lives at its own PDA, which only Globber can sign for. **Can't redirect it:** the Raydium program and config are compiled in. **Fragmentation is accepted:** a side pool can exist, and arbitrage aligns it with the real pool. The UI and indexers should treat `launch.amm_pool` as canonical. |
 
 ---
@@ -900,17 +970,22 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D5 | Raydium CPMM, LP burned. |
 | D6 | Fee 0.5% both sides, to the ops account. |
 | D7 | Default slope 3×, allowed 1.5×–6×. |
-| D8 | Globs min 2 / max 6 slots, q = 1/2, opening glob 25 slots, no AMM `open_time` delay. |
+| D8 | Globs min 2 / max 6 slots, q = 1/2, no AMM `open_time` delay. Opening glob: see D19. |
 | D9 | Creator allocation cap 10%, locked until graduation, 30-day cliff, 90-day linear vest. |
 | D10 | Token-2022 with metadata-pointer and metadata extensions only. |
-| D11 | Stale glob tag: reject. |
+| D11 | ~~Stale glob tag: reject.~~ **Replaced in v0.3 by D20:** orders don't name a glob. |
 | D12 | Minimum order 0.001 SOL (sells: equivalent at the current price). |
 | D13 | Devnet upgrade authority = the project's devnet key. Multisig before any mainnet talk. |
 | D14 | Anchor **1.0.2**, the same as Raydium CPMM, with every Anchor sub-crate pinned to 1.0.2. The program builds with the installed Solana 4.0.1 toolchain (`cargo build-sbf`), so Solana 3.1.10 is not needed. The Anchor CLI upgrade is pending David running it himself (blocked by the auto-mode classifier). |
 | D15 | Hand-written 256-bit multiply-divide, no new crate. |
-| D16 | Per-glob PDAs instead of a ring. |
+| D16 | Per-glob PDAs instead of a ring (still holds in v0.3: they now hold only closed results). |
 | D17 | **Price band:** launch parameter `band_bps`, **default off**, config bounds 2%–50% when on (6.7). |
-| D18 | **Automatic delivery:** Ooze Labs claim-keeper, plus claim-on-next-order and a manual fallback (5.1). |
+| D18 | **Automatic delivery:** Ooze Labs claim-keeper, plus claim-on-next-order and a manual fallback (5.1). The keeper stays invisible to users and unnamed (decided 2026-12-05). |
+| D19 | **Opening glob (v0.3):** min 25 slots, then q = 1/60 per slot, max 150. About 30 s on average, no known last safe slot. Later globs stay 2–6 slots. Both can change with feedback. |
+| D20 | **Orders never name a glob (v0.3):** they join whatever glob is open when they land. Results go through one pending slot in `Launch` into per-glob accounts. |
+| D21 | **Nonce-keyed orders;** several orders per user per glob, either side, are allowed (David, 2026-12-05). |
+| D22 | **Limit and deadline on by default** in every client (5.2). The deadline is a slot enforced on-chain. |
+| D23 | **Keeper alert** when a closed glob stays unrecorded or the open glob overruns, more than 10 slots. |
 
 Small calls made while writing v0.2, open to override:
 - **The band floor is the mirror of the ceiling** (P0/(1+β), not P0·(1−β)). One step up then one step down returns
@@ -963,6 +1038,23 @@ Small calls made while writing v0.2, open to override:
      - **Finding:** 70 of 100 sent orders were rejected as stale. Over the public RPC, the round trip often outlasts
        a 2–6 slot glob. Rejected orders cost nothing, because they fail preflight, but a real client must retry
        into the next glob automatically. The glob length should be tuned with real client latency in mind.
+   - **v0.3 on devnet (2026-12-05).** Program upgraded in place, config migrated with `migrate_config`. Clients send a
+     default limit (25% slippage on this tiny 2–3 SOL test curve) and a 150-slot deadline (5.2).
+
+     | Run | Attempts | Landed | Rejected for timing | Limit price | After graduation |
+     |---|---|---|---|---|---|
+     | v0.2 baseline (8 wallets, 2 SOL) | 70 | 14 (20%) | **55 (79%)** | – | 1 |
+     | v0.3 (8 wallets, 2 SOL) | 19 | 9 (47%) | **0** | 6 | 4 |
+     | v0.3 (12 wallets, 3 SOL) | 26 | 18 (69%) | **0** | 3 | 5 |
+
+     - In the 12-wallet run, 16 of the 18 landed orders joined a later glob than the one open when they were sent.
+       v0.2 would have rejected them.
+     - Opening glob: 71 slots (~28 s), 2 orders. Later globs: median 3 slots, up to 4 orders each.
+     - All 13 exact checks passed in both runs.
+     - "After graduation" orders were sent while the graduation glob closed; that rejection is correct.
+     - **Open item:** over the shared, rate-limited public devnet RPC, the keeper reached each closed glob 20–50
+       slots late (it raised alerts as designed). Nothing failed, but delivery took longer than on localnet. A
+       production keeper needs a dedicated RPC and account subscriptions instead of polling.
 6. Later: minimal web UI.
 
 **Devnet wallet.** A devnet-only keypair lives in `~/globber/keys/` (gitignored, never committed). See
@@ -972,3 +1064,140 @@ Solana command uses `-C ~/globber/keys/solana-cli.yml` (devnet). The global CLI 
 or transaction.
 
 Nothing touches mainnet.
+
+---
+
+## 14. v0.3 change log: orders never go stale
+
+Approved by David on 2026-12-05, with two changes to the proposal: the opening glob got a random close instead of a
+fixed 75 slots (D19), and limit plus deadline became client defaults (D22). Sections 3–7, 11 and 12 above now describe
+v0.3. This section keeps the measurements and reasoning behind it.
+
+### 14.1 The problem, measured
+
+Today an order must name the glob it joins (`place_order(glob_id, …)`). If that glob closes before the transaction
+lands, the order is rejected (D11). On devnet over public RPC, most orders were rejected this way.
+
+Instrumented devnet run (2026-12-05: 8 wallets, a 2 SOL target, 2–6 slot globs; per-order rows in
+`keys/sim-devnet/orders-instrumented.csv`):
+- 134 attempts. 23 landed, 67 were stale, and 42 failed because the simulation tried buys larger than the wallet held.
+  That last group was a simulation bug, now fixed. The earlier "70 of 100 stale" figure was inflated by the same bug.
+- **Every stale order hit the same case:** its glob had closed, and no later glob had opened yet. 30 of the 67 were
+  already past their glob's maximum length in the state the client read.
+- **Landing time:** the median was 5 slots from the state the client read, but about 1 in 4 transactions took 46–53
+  slots (about 20 s). In a busy market, a 20-second transaction would miss about ten 2–6 slot globs, not one.
+- **Clean baseline** (same workload, simulation bug fixed; `keys/sim-devnet/orders-baseline.csv`): **70 attempts,
+  14 landed (20%), 55 stale (79%)**, and 1 arrived after graduation. In 42 of the 55, the glob was already past its
+  maximum length in the state the client read: closed, but nobody had settled it yet. Landing: median 6 slots, p90
+  47. All 13 exact checks passed again.
+
+There is a second cause. A stale order settles the closed glob, then fails, which rolls the settle back. So the glob
+keeps looking open until the claim-keeper settles it, and every order sent in that gap fails too.
+
+Option A ("accept the current or the next glob") fixes the quiet case but not slow transactions in a busy market.
+This proposal fixes both.
+
+### 14.2 The rule, in one sentence
+
+**An order joins whatever glob is open when its transaction lands.** It doesn't name a glob, so it can't name the
+wrong one. Same glob, same price, as before. A landed order is never rejected for timing.
+
+**Scope of "never rejected for timing".** It means the glob schedule can't reject an order. The user's own guards
+still can, on purpose: a deadline that has passed, or a glob already past the limit price (5.2). A guard rejection
+fails the whole transaction, including any glob close it would have done. That can't recreate v0.2's stuck-glob
+problem: each order has its own guards, so the next order or the keeper closes the glob, and the keeper alerts if
+nobody does (D23).
+
+### 14.3 What changes in the accounts
+
+- **`Launch`** also holds:
+  - **The open glob's running totals:** id, open slot, min/max length, buy total, sell total, buy-fee total, order
+    count. They move out of the `Glob` account, so placing an order no longer writes to a `Glob` account at all.
+  - **One "closed, not yet recorded" slot.** It holds the result of the glob that just closed (id, close slot,
+    price, effective buy/sell, tokens to buyers, SOL to sellers, fee refund reserve, order count), until that result
+    is copied into its `Glob` account. Never more than one.
+
+  `Launch` grows to 484 bytes, a fixed size forever.
+- **`Glob`** (`["glob", launch, glob_id]`) now holds only a closed glob's result, for claims. It is **created when the
+  result is recorded** and **deleted by the last claim**, which refunds its rent to whoever recorded it. The same
+  per-glob-PDA model as D16, with no ring buffer and nothing that grows forever. Usually zero to two exist per launch.
+- **`Order`** seeds become **`["order", launch, owner, nonce]`**. The client picks the nonce (a random u64). The
+  order stores the `glob_id` it actually joined. Rent is paid by the user and refunded at delivery, as today.
+
+### 14.4 What happens when an order lands
+
+`place_order(nonce, side, amount, limit?, deadline_slot?)`:
+1. If `deadline_slot` is set and the current slot is past it, reject. This is the "don't fill me if this lands late"
+   guard, on by default in every client (5.2). The blockhash alone would cap lateness at about 60 s.
+2. If the open glob has closed (section 7 rule, unchanged):
+   - **Settle it in `Launch`.** The curve moves and the price is final immediately. This persists, because the order
+     itself no longer fails.
+   - Its result goes into the "closed, not yet recorded" slot.
+   - A new glob opens at this slot, and this order joins it.
+   - **If the slot is still occupied by the glob before** (not recorded yet), the closed glob can't be settled yet,
+     so it **stays open** and this order joins it. Recording is permissionless and normally happens within a slot or
+     two, so this is rare. When it happens, the glob just runs a bit long.
+3. Limit check and escrow, as today, against the glob the order joins (6.8 unchanged).
+4. Add to the open glob's totals in `Launch` and create the `Order`.
+
+**Opportunistic recording.** `place_order` takes an optional `Glob` account. If the client passes the right one for
+the closed-not-recorded result, the program records it in the same transaction, and the client pays the ~0.0023 SOL
+rent and gets it back at the last claim. A wrong or missing account is **ignored, never an error**. This keeps
+"never rejected for timing" true.
+
+### 14.5 Recording and delivery
+
+- **`record_glob`** (anyone, normally the claim-keeper): copies the closed-not-recorded result into its `Glob`
+  account and empties the slot. It also settles first if needed. The payer fronts the rent and gets it back when the
+  last order in that glob is delivered.
+- **`claim(order)`** (anyone, normally the claim-keeper): requires the order's glob recorded. Pays only the owner
+  (unchanged), closes the `Order` (rent to owner), decrements the count, and closes the `Glob` at zero.
+- If the keeper is down: a user's next order records the pending result opportunistically, and the UI's "Claim"
+  button works as before. **Users never see rent, records or results.** They see "Filled at X" and tokens in their
+  wallet.
+
+### 14.6 Retries and duplicates
+
+The nonce makes retries safe. Re-sending the same order (same nonce) after a timeout can't create a second order,
+because the second attempt finds the `Order` account already exists and fails. A failed transaction leaves nothing
+behind (Solana transactions are all-or-nothing). Both get explicit tests.
+
+### 14.7 Rules that change or drop
+
+- **D11 (stale tag: reject) is replaced** by 14.2.
+- **"One order per user per glob" and "no opposite side in the same glob" are dropped.** With nonce-keyed orders the
+  program can't see a user's other orders in the open glob without the client naming them. T12 already says this rule
+  is cosmetic: other wallets get around it. A top-up becomes a second order in the same glob, which fills identically.
+  *(Confirmed by David, 2026-12-05.)*
+- **No cancel, no expiry, no waiting room.** An order is either in a glob or it never landed.
+- **T7 (throughput) is unchanged:** `place_order` still write-locks `Launch`, the one serialization point. It no
+  longer writes a `Glob`, which saves an account but not contention.
+- **T14 is unchanged:** paying to land a glob earlier is still worth one glob's price step, and the band still caps it.
+
+### 14.8 Glob lengths (decided 2026-12-05)
+
+- **Opening glob: about 30 s.** The proposal said a fixed 75 slots. As approved: at least 25 slots, then a 1-in-60
+  chance per slot, at most 150 (7.1, D19), so it averages about 30 s and nobody knows its last safe slot. The launch
+  moment is when sniping happens, so this is where batching matters most. Everyone who buys in it pays one price, and
+  a human who clicks "buy" when it goes live lands in the same batch as the bots.
+- **Later globs: 2–6 slots, unchanged.** A glob only opens when someone orders, so a quiet launch has no globs and no
+  timer. A lone buyer just gets the curve price. Both are config values and can change with feedback.
+
+### 14.9 Tests (all written and passing, 21 in total)
+
+- Order lands after its expected glob closed: joins the next, settle persists.
+- Closed-not-recorded slot occupied: the glob extends, then closes correctly once recorded.
+- Wrong or missing optional `Glob` account: ignored.
+- Same-nonce retry: rejected, no double escrow.
+- Failed `place_order`: no `Order` account left.
+- `deadline_slot` passed: rejected.
+- The full random launch through graduation with vault invariants after every transaction, as before, now with
+  stretches where the keeper is slow and orders close globs themselves.
+- Pre-funding a `Glob` address can't block recording.
+- One user buying twice and selling once in the same glob: each order fills on its own.
+- Record, order and claim of the previous order in one transaction (keeper-down fallback).
+- The random opening glob closes exactly where an independent computation of the rule says, including across the
+  scan cache; the normal 2–6 slot coin flip too.
+- Compute units per instruction (7.1, T7).
+- Account sizes the keeper relies on, and the v0.2 → v0.3 config migration (admin only).
+- Devnet: the same simulation as 14.1. Target: zero timing rejections.

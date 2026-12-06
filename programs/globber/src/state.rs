@@ -1,4 +1,4 @@
-//! On-chain accounts (SPEC.md section 4).
+//! On-chain accounts (SPEC.md sections 4 and 14).
 
 use anchor_lang::prelude::*;
 
@@ -36,12 +36,15 @@ pub struct Config {
     pub glob_max_slots: u16,
     /// Close threshold: a slot closes the glob if its mixed hash (as u64) is below this. 2^63 = 1/2.
     pub close_threshold: u64,
+    /// Opening glob: guaranteed minimum length, then a per-slot flip with its own threshold, up to its max.
     pub opening_glob_slots: u16,
     pub min_order_quote: u64,
     pub max_creator_alloc_bps: u16,
     pub min_band_bps: u16,
     pub max_band_bps: u16,
     pub bump: u8,
+    pub opening_max_slots: u16,
+    pub opening_close_threshold: u64,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug, InitSpace)]
@@ -77,12 +80,24 @@ pub struct Launch {
     // Curve state.
     pub curve_quote: u64,
     pub curve_base: u64,
-    // Current glob.
-    pub current_glob_id: u64,
-    pub current_open_slot: u64,
-    pub current_min_slots: u16,
-    pub current_max_slots: u16,
-    pub current_settled: bool,
+    // The open glob (SPEC 14.3). Its running totals live here, so placing an order never names a glob.
+    /// True while a glob is open. False between a close and the next order (which opens the next glob).
+    pub open_live: bool,
+    /// Id of the open glob, or of the last one if none is open.
+    pub open_glob_id: u64,
+    pub open_slot: u64,
+    pub open_min_slots: u16,
+    pub open_max_slots: u16,
+    pub open_threshold: u64,
+    /// Every slot below this has already been checked and did not close the open glob (a cache).
+    pub open_checked_to: u64,
+    pub open_buy_total: u64,
+    pub open_sell_total: u64,
+    pub open_buy_fee_total: u64,
+    pub open_order_count: u32,
+    /// The glob that closed but whose result is not yet copied into its `Glob` account. At most one.
+    pub pending_live: bool,
+    pub pending: GlobResult,
     // Bookkeeping.
     pub created_slot: u64,
     pub graduated_slot: u64,
@@ -108,14 +123,12 @@ pub struct Launch {
     pub burned_at_graduation: u64,
 }
 
-/// One glob (SPEC 4.3). Closed when its last order is claimed; rent goes back to `opener`.
-#[account]
-#[derive(InitSpace)]
-pub struct Glob {
-    pub launch: Pubkey,
+/// A closed glob's result (SPEC 14.3): computed at close, held in `Launch.pending`, then copied into
+/// the glob's own `Glob` account for claims.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Default, Debug, InitSpace)]
+pub struct GlobResult {
     pub glob_id: u64,
     pub open_slot: u64,
-    /// Slot the glob closed at, recorded at settlement.
     pub close_slot: u64,
     pub buy_total: u64,
     pub sell_total: u64,
@@ -123,8 +136,6 @@ pub struct Glob {
     /// Buy fees set aside at settlement for refunds on the unfilled part (capped globs only).
     pub fee_refund_reserved: u64,
     pub order_count: u32,
-    pub unclaimed_count: u32,
-    pub settled: bool,
     /// 0 none, 1 band buys, 2 band sells, 3 graduation.
     pub cap: u8,
     pub buy_eff: u64,
@@ -133,7 +144,17 @@ pub struct Glob {
     pub price_den: u128,
     pub tokens_to_buyers: u64,
     pub quote_to_sellers: u64,
-    pub opener: Pubkey,
+}
+
+/// A recorded glob (SPEC 14.3). Created by `record_glob` (or opportunistically by `place_order`),
+/// deleted by its last claim, which refunds the rent to `recorder`.
+#[account]
+#[derive(InitSpace)]
+pub struct Glob {
+    pub launch: Pubkey,
+    pub result: GlobResult,
+    pub unclaimed_count: u32,
+    pub recorder: Pubkey,
     pub bump: u8,
 }
 
@@ -143,13 +164,15 @@ pub enum OrderSide {
     Sell,
 }
 
-/// One order per user per glob (SPEC 4.4). Closed at claim; rent goes back to the owner.
+/// One order (SPEC 14.3), keyed by a client-chosen nonce. Closed at claim; rent goes back to the owner.
 #[account]
 #[derive(InitSpace)]
 pub struct Order {
     pub launch: Pubkey,
+    /// The glob this order actually joined.
     pub glob_id: u64,
     pub owner: Pubkey,
+    pub nonce: u64,
     pub side: OrderSide,
     /// Quote (net of fee) for buys, base for sells.
     pub amount: u64,
@@ -190,6 +213,8 @@ pub struct ConfigArgs {
     pub max_creator_alloc_bps: u16,
     pub min_band_bps: u16,
     pub max_band_bps: u16,
+    pub opening_max_slots: u16,
+    pub opening_close_threshold: u64,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]

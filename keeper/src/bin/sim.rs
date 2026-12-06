@@ -11,7 +11,12 @@
 //!
 //! Usage: sim [--config PATH] [--state DIR] [--users N] [--target-sol G] [--fund-sol F | --fund-milli M] [--seed S]
 //!            [--max-buy-milli M]  (largest buy, in thousandths of a SOL; default 1000)
+//!            [--slippage-bps B]   (default limit price: expected glob price +/- B; default 2500)
+//!            [--deadline-slots D] (default deadline: the slot read + D; default 150)
 //!            [--allow-devnet]
+//!
+//! Like a real client (SPEC 14.4), every order carries a limit price and a deadline, never names a glob,
+//! and passes the pending glob's account so it can record it if the keeper hasn't yet.
 //! Wallets and the mint keypair are saved under --state so any SOL left in them can be recovered.
 
 use globber_keeper::*;
@@ -21,6 +26,7 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_keypair::{read_keypair_file, Keypair};
 use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
+use solana_rpc_client_api::config::RpcTransactionConfig;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
 use std::collections::BTreeMap;
@@ -85,6 +91,132 @@ struct ModelOrder {
     fee: u64,
 }
 
+/// One attempted order, for the instrumentation.
+struct Rec {
+    /// Slot of the state the client read before sending.
+    state_slot: u64,
+    open_live: bool,
+    open_id: u64,
+    /// Slots since the open glob opened, in that state.
+    age: u64,
+    send_ms: u64,
+    stage: &'static str,
+    code: String,
+    landed_slot: Option<u64>,
+    /// The glob the order actually joined (from its OrderPlaced event).
+    joined: Option<u64>,
+}
+
+const ERROR_NAMES: [&str; 26] = [
+    "NotUpgradeAuthority", "BadConfig", "BadLaunchParams", "MetadataTooLong", "NotCurvePhase", "StaleGlob",
+    "PrevGlobRequired", "OrderTooSmall", "SideMismatch", "LimitExceeded", "GlobStillOpen", "GlobNotSettled",
+    "WrongGlob", "BadSlotHashes", "Overflow", "MathError", "VaultShort", "NothingToSweep", "NotGraduating",
+    "NotGraduated", "BadAmmAccount", "AmmCreateDisabled", "RaiseTooSmall", "NothingVested", "DeadlinePassed",
+    "BadSystemProgram",
+];
+
+/// Program error name from an RPC error string ("custom program error: 0x1775") or a
+/// TransactionError debug string ("Custom(6005)"); otherwise the first 60 characters.
+fn error_name(s: &str) -> String {
+    let code = if let Some(i) = s.find("custom program error: 0x") {
+        let h: String = s[i + 24..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        u32::from_str_radix(&h, 16).ok()
+    } else if let Some(i) = s.find("Custom(") {
+        s[i + 7..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+    } else {
+        None
+    };
+    match code {
+        Some(c) if (6000..6000 + ERROR_NAMES.len() as u32).contains(&c) => ERROR_NAMES[(c - 6000) as usize].to_string(),
+        Some(c) => format!("code {c}"),
+        None => s.chars().take(60).collect::<String>().replace(',', ";"),
+    }
+}
+
+/// "Program data:" events of one transaction, as raw bytes.
+fn tx_events(rpc: &RpcClient, sig: &str) -> Vec<Vec<u8>> {
+    let cfg = RpcTransactionConfig {
+        commitment: Some(CommitmentConfig::confirmed()),
+        max_supported_transaction_version: Some(0),
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        if let Ok(tx) = rpc.get_transaction_with_config(&sig.parse().unwrap(), cfg) {
+            let logs: Option<Vec<String>> = tx.transaction.meta.map(|m| m.log_messages.into()).unwrap_or(None);
+            return logs
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|l| l.strip_prefix("Program data: ").and_then(base64_decode))
+                .collect();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    vec![]
+}
+
+fn pct(v: &[u64], p: usize) -> u64 {
+    if v.is_empty() {
+        0
+    } else {
+        v[(v.len() * p / 100).min(v.len() - 1)]
+    }
+}
+
+/// `globs`: glob id -> (open slot, close slot, orders).
+fn report(recs: &[Rec], globs: &BTreeMap<u64, (u64, u64, u32)>, state: &str) {
+    let path = format!("{state}/orders-instrumented.csv");
+    let mut csv = String::from("state_slot,open_live,open_id,age,send_ms,stage,code,landed_slot,joined,close_slot\n");
+    for r in recs {
+        let close = r.joined.and_then(|g| globs.get(&g)).map(|x| x.1.to_string()).unwrap_or_default();
+        csv += &format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            r.state_slot, r.open_live, r.open_id, r.age, r.send_ms, r.stage, r.code,
+            r.landed_slot.map(|x| x.to_string()).unwrap_or_default(), r.joined.map(|x| x.to_string()).unwrap_or_default(), close
+        );
+    }
+    std::fs::write(&path, csv).unwrap();
+
+    let mut outcomes: BTreeMap<String, u32> = BTreeMap::new();
+    for r in recs {
+        *outcomes.entry(if r.stage == "landed" { "landed".into() } else { format!("{}: {}", r.stage, r.code) }).or_default() += 1;
+    }
+    println!("── order instrumentation ({} attempts; per-order rows in {path}) ──", recs.len());
+    for (k, v) in &outcomes {
+        println!("  {k:<32} {v:>4}  ({:.0}%)", 100.0 * *v as f64 / recs.len() as f64);
+    }
+    let timing = recs.iter().filter(|r| matches!(r.code.as_str(), "StaleGlob" | "WrongGlob" | "GlobStillOpen")).count();
+    println!("  rejected for timing (stale/wrong glob): {timing}");
+    let later = recs.iter().filter(|r| r.joined.is_some_and(|g| !r.open_live || g > r.open_id)).count();
+    let landed = recs.iter().filter(|r| r.joined.is_some()).count();
+    println!("  landed in a later glob than the one open when sent (v0.2 would have rejected these): {later} of {landed}");
+    let mut lat: Vec<u64> = recs.iter().filter_map(|r| r.landed_slot.map(|s| s.saturating_sub(r.state_slot))).collect();
+    lat.sort();
+    println!("  slots from the state read to landing: median {} / p90 {} / max {}", pct(&lat, 50), pct(&lat, 90), lat.last().copied().unwrap_or(0));
+    let mut fill: Vec<u64> = recs
+        .iter()
+        .filter_map(|r| Some(globs.get(&r.joined?)?.1.saturating_sub(r.landed_slot?)))
+        .collect();
+    fill.sort();
+    println!(
+        "  slots from landing to the glob's close (price final): median {} / p90 {} / max {}",
+        pct(&fill, 50), pct(&fill, 90), fill.last().copied().unwrap_or(0)
+    );
+    let mut len: Vec<u64> = globs.iter().filter(|(g, _)| **g > 0).map(|(_, x)| x.1 + 1 - x.0).collect();
+    len.sort();
+    let mut size: Vec<u64> = globs.values().map(|x| x.2 as u64).collect();
+    size.sort();
+    if let Some(g0) = globs.get(&0) {
+        println!("  opening glob: {} slots, {} orders", g0.1 + 1 - g0.0, g0.2);
+    }
+    println!(
+        "  later globs: {} globs, length median {} / max {} slots; orders per glob median {} / max {}",
+        len.len(), pct(&len, 50), len.last().copied().unwrap_or(0), pct(&size, 50), size.last().copied().unwrap_or(0)
+    );
+    let mut ms: Vec<u64> = recs.iter().map(|r| r.send_ms).collect();
+    ms.sort();
+    println!("  send round trip (incl. preflight): median {} ms / max {} ms", pct(&ms, 50), ms.last().copied().unwrap_or(0));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -96,6 +228,8 @@ fn main() {
     // Buys are 0.05 SOL .. this; small enough that the launch spans many globs.
     let max_buy = num("--max-buy-milli", 1_000) * (SOL / 1000);
     let mut rng = Rng(num("--seed", 0x9e3779b97f4a7c15) | 1);
+    let slippage_bps = num("--slippage-bps", 2_500);
+    let deadline_slots = num("--deadline-slots", 150);
 
     let (rpc, wallet, devnet) = connect(&config);
     if devnet && !args.iter().any(|a| a == "--allow-devnet") {
@@ -108,27 +242,38 @@ fn main() {
     std::fs::create_dir_all(&state).unwrap();
     let raydium = raydium_for(devnet);
 
-    // ── config ──
+    // ── config (v0.3: the opening glob is min 25 slots, then q = 1/60 per slot, max 150; SPEC 14.8) ──
     let config_pda = pda(&[b"config"]);
+    let params = |ops: Pubkey| ConfigParams {
+        ops,
+        fee_bps: 50,
+        min_multiple_bps: 15_000,
+        max_multiple_bps: 600_000,
+        glob_min_slots: 2,
+        glob_max_slots: 6,
+        close_threshold: 1 << 63,
+        opening_glob_slots: 25,
+        min_order_quote: SOL / 100,
+        max_creator_alloc_bps: 1_000,
+        min_band_bps: 200,
+        max_band_bps: 5_000,
+        opening_max_slots: 150,
+        opening_close_threshold: u64::MAX / 60,
+    };
     let ops = match rpc.get_account(&config_pda) {
-        Ok(a) => Pubkey::try_from(&a.data[40..72]).unwrap(),
+        Ok(a) => {
+            let ops = Pubkey::try_from(&a.data[40..72]).unwrap();
+            if a.data.len() < CONFIG_LEN {
+                send(&rpc, &wallet, &[ix_migrate_config(&wallet.pubkey(), &params(ops))], &[]).expect("migrate_config");
+                println!("config migrated to v0.3");
+            } else {
+                send(&rpc, &wallet, &[ix_update_config(&wallet.pubkey(), &params(ops))], &[]).expect("update_config");
+            }
+            ops
+        }
         Err(_) => {
             let ops = load_or_create(&format!("{state}/ops.json")).pubkey();
-            let p = ConfigParams {
-                ops,
-                fee_bps: 50,
-                min_multiple_bps: 15_000,
-                max_multiple_bps: 600_000,
-                glob_min_slots: 2,
-                glob_max_slots: 6,
-                close_threshold: 1 << 63,
-                opening_glob_slots: 25,
-                min_order_quote: SOL / 100,
-                max_creator_alloc_bps: 1_000,
-                min_band_bps: 200,
-                max_band_bps: 5_000,
-            };
-            send(&rpc, &wallet, &[ix_initialize_config(&wallet.pubkey(), &p)], &[]).expect("initialize_config");
+            send(&rpc, &wallet, &[ix_initialize_config(&wallet.pubkey(), &params(ops))], &[]).expect("initialize_config");
             println!("config initialized; ops account {ops}");
             ops
         }
@@ -173,17 +318,30 @@ fn main() {
 
     // ── trading ──
     let started = Instant::now();
-    let mut book: BTreeMap<u64, BTreeMap<usize, ModelOrder>> = BTreeMap::new();
+    let params = ClearParams { graduation_quote: l0.graduation_quote, band_bps: l0.band_bps };
+    // glob id -> orders (user, nonce, order)
+    let mut book: BTreeMap<u64, Vec<(usize, u64, ModelOrder)>> = BTreeMap::new();
+    let placed_disc = event_disc("OrderPlaced");
     let (mut sent, mut landed, mut rejected) = (0u32, 0u32, 0u32);
+    let mut recs: Vec<Rec> = Vec::new();
     loop {
-        let l = parse_launch_full(&rpc.get_account(&launch).unwrap().data);
+        let resp = rpc.get_account_with_commitment(&launch, CommitmentConfig::confirmed()).unwrap();
+        let state_slot = resp.context.slot;
+        let l = parse_launch_full(&resp.value.unwrap().data);
         if l.status != 0 {
             break;
         }
         assert!(started.elapsed() < Duration::from_secs(1800), "did not graduate within 30 minutes");
-        // Target the open glob, or the next one if the open one has settled (or turns out closed).
-        let gid = if l.current_settled { l.current_glob_id + 1 } else { l.current_glob_id };
-        let with_prev = gid > l.current_glob_id && !l.current_settled;
+        // The glob whose result this order should record if it is pending when the order lands: the pending one,
+        // else the open one (it is next to close), else the one this batch's first order will open.
+        let record = Some(if l.pending_live {
+            l.pending.glob_id
+        } else if l.open_live {
+            l.open_glob_id
+        } else {
+            l.open_glob_id + 1
+        });
+        let (ob, os) = if l.open_live { (l.open_buy_total, l.open_sell_total) } else { (0, 0) };
         let k = rng.range(1, 5) as usize;
         let mut picked: Vec<usize> = Vec::new();
         while picked.len() < k {
@@ -197,42 +355,81 @@ fn main() {
         for &u in &picked {
             let user = &users[u];
             let held = token_amount(&rpc, &ata(&user.pubkey(), &TOKEN_2022, &mint));
-            let existing = book.get(&gid).and_then(|g| g.get(&u)).map(|o| o.sell);
-            let sell = match existing {
-                Some(s) => s,
-                None => held > 0 && rng.next() % 4 == 0,
-            };
-            if sell && held == 0 {
-                continue;
-            }
+            let sell = held > 0 && rng.next() % 4 == 0;
             // Sells take 5-35% of a holding, so the launch trends toward graduation instead of a random walk.
-            let amount = if sell { rng.range(held / 20 + 1, held * 7 / 20 + 1) } else { rng.range(SOL / 20, max_buy) };
-            let ix = ix_place(&user.pubkey(), &launch, &mint, gid, sell, amount, with_prev);
+            // Buys never exceed what the wallet can pay: amount + 0.5% fee, keeping 0.01 SOL back for rent
+            // (order, glob, token account) and transaction fees. A wallet that can't afford the minimum sits out.
+            let amount = if sell {
+                rng.range(held / 20 + 1, held * 7 / 20 + 1)
+            } else {
+                let afford = rpc.get_balance(&user.pubkey()).unwrap_or(0).saturating_sub(SOL / 100) / 10_050 * 10_000;
+                if afford < SOL / 100 {
+                    continue;
+                }
+                rng.range((SOL / 20).min(afford), max_buy.min(afford))
+            };
+            // Default limit (SPEC 14.4): the glob's expected price with this order in it, +/- slippage.
+            let curve_now = Curve { quote: l.curve_quote, base: l.curve_base };
+            let c = if sell { clear(curve_now, params, ob, os + amount) } else { clear(curve_now, params, ob + amount, os) };
+            let limit = c.ok().map(|c| {
+                let p = c.price_num as f64 / c.price_den as f64;
+                let f = if sell { 1.0 - slippage_bps as f64 / 1e4 } else { 1.0 + slippage_bps as f64 / 1e4 };
+                const BASE: u64 = 1_000_000_000_000;
+                ((p * f * BASE as f64).max(1.0) as u64, BASE)
+            });
+            let nonce = rng.next();
+            let ix = ix_place(&user.pubkey(), &launch, &mint, nonce, sell, amount, limit, Some(state_slot + deadline_slots), record);
             let tx = Transaction::new_signed_with_payer(&[compute_limit(400_000), ix], Some(&user.pubkey()), &[user], bh);
             sent += 1;
-            match rpc.send_transaction(&tx) {
-                Ok(sig) => inflight.push((sig, u, sell, amount)),
-                Err(_) => rejected += 1, // preflight: stale glob, graduated, too small... not placed
+            let t0 = Instant::now();
+            let res = rpc.send_transaction(&tx);
+            let mut r = Rec {
+                state_slot,
+                open_live: l.open_live,
+                open_id: l.open_glob_id,
+                age: state_slot.saturating_sub(l.open_slot),
+                send_ms: t0.elapsed().as_millis() as u64,
+                stage: "landed",
+                code: String::new(),
+                landed_slot: None,
+                joined: None,
+            };
+            match res {
+                Ok(sig) => inflight.push((sig, u, sell, amount, nonce, recs.len())),
+                Err(e) => {
+                    // preflight: limit, deadline, graduated, too small... not placed
+                    rejected += 1;
+                    r.stage = "preflight";
+                    r.code = error_name(&e.to_string());
+                }
             }
+            recs.push(r);
         }
-        // Wait for each to be confirmed or failed; record only orders that landed.
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // Wait for each to be confirmed or failed; record only orders that landed, in the glob they joined.
+        let deadline = Instant::now() + Duration::from_secs(90);
         while !inflight.is_empty() {
-            assert!(Instant::now() < deadline, "transactions neither confirmed nor failed within 60 s");
+            assert!(Instant::now() < deadline, "transactions neither confirmed nor failed within 90 s");
             let sigs: Vec<_> = inflight.iter().map(|x| x.0).collect();
             let statuses = rpc.get_signature_statuses(&sigs).unwrap().value;
             let mut still = Vec::new();
             for (x, st) in inflight.into_iter().zip(statuses) {
                 match st {
                     Some(s) if s.satisfies_commitment(CommitmentConfig::confirmed()) => {
+                        recs[x.5].landed_slot = Some(s.slot);
                         if s.err.is_none() {
                             landed += 1;
+                            let gid = tx_events(&rpc, &x.0.to_string())
+                                .iter()
+                                .find(|e| e.len() >= 48 && e[..8] == placed_disc)
+                                .map(|e| u64::from_le_bytes(e[40..48].try_into().unwrap()))
+                                .expect("OrderPlaced event");
+                            recs[x.5].joined = Some(gid);
                             let fee = if x.2 { 0 } else { buy_fee(x.3, l0.fee_bps) };
-                            let o = book.entry(gid).or_default().entry(x.1).or_insert(ModelOrder { sell: x.2, amount: 0, fee: 0 });
-                            o.amount += x.3;
-                            o.fee += fee;
+                            book.entry(gid).or_default().push((x.1, x.4, ModelOrder { sell: x.2, amount: x.3, fee }));
                         } else {
                             rejected += 1;
+                            recs[x.5].stage = "onchain";
+                            recs[x.5].code = error_name(&format!("{:?}", s.err));
                         }
                     }
                     _ => still.push(x),
@@ -246,23 +443,19 @@ fn main() {
         std::thread::sleep(Duration::from_millis(rng.range(100, 600)));
     }
     println!(
-        "graduation glob reached after {:.0} s: {landed} orders landed in {} globs ({sent} sent, {rejected} rejected as stale or late)",
+        "graduation glob reached after {:.0} s: {landed} orders landed in {} globs ({sent} sent, {rejected} rejected)",
         started.elapsed().as_secs_f64(),
         book.len()
     );
 
     // ── wait for the keeper: graduation and every delivery ──
-    let order_disc = sha(&[b"account:Order"]);
     let wait_start = Instant::now();
     let lg = loop {
         let l = parse_launch_full(&rpc.get_account(&launch).unwrap().data);
         let open_orders = book
-            .iter()
-            .flat_map(|(g, os)| os.keys().map(move |u| (*g, *u)))
-            .filter(|(g, u)| {
-                let o = pda(&[b"order", launch.as_ref(), &g.to_le_bytes(), users[*u].pubkey().as_ref()]);
-                rpc.get_account(&o).map(|a| a.data.len() >= 8 && a.data[..8] == order_disc[..8]).unwrap_or(false)
-            })
+            .values()
+            .flatten()
+            .filter(|(u, n, _)| rpc.get_account(&order_pda(&launch, &users[*u].pubkey(), *n)).is_ok_and(|a| a.lamports > 0))
             .count();
         if l.status == 2 && open_orders == 0 {
             break l;
@@ -276,6 +469,36 @@ fn main() {
     };
     println!("keeper graduated the launch and delivered every order ({:.0} s after the last order)", wait_start.elapsed().as_secs_f64());
 
+    // ── glob timings, from the GlobSettled events in the launch's history ──
+    let settled_disc = event_disc("GlobSettled");
+    let mut globs: BTreeMap<u64, (u64, u64, u32)> = BTreeMap::new();
+    let mut sigs: Vec<String> = Vec::new();
+    let mut before = None;
+    loop {
+        let cfg = solana_rpc_client::rpc_client::GetConfirmedSignaturesForAddress2Config {
+            before,
+            limit: Some(1000),
+            commitment: Some(CommitmentConfig::confirmed()),
+            ..Default::default()
+        };
+        let page = rpc.get_signatures_for_address_with_config(&launch, cfg).unwrap_or_default();
+        if page.is_empty() {
+            break;
+        }
+        before = page.last().and_then(|x| x.signature.parse().ok());
+        sigs.extend(page.into_iter().filter(|x| x.err.is_none()).map(|x| x.signature));
+    }
+    for sig in &sigs {
+        for e in tx_events(&rpc, sig) {
+            if e.len() >= 68 && e[..8] == settled_disc {
+                let g = |o: usize| u64::from_le_bytes(e[o..o + 8].try_into().unwrap());
+                globs.insert(g(40), (g(48), g(56), u32::from_le_bytes(e[64..68].try_into().unwrap())));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    report(&recs, &globs, &state);
+
     // ── independent model ──
     let params = ClearParams { graduation_quote: l0.graduation_quote, band_bps: l0.band_bps };
     let mut curve = Curve { quote: l0.q0, base: l0.t0 };
@@ -283,11 +506,11 @@ fn main() {
     let (mut quote_dust, mut fees_charged, mut fees_refunded) = (0u64, 0u64, 0u64);
     let mut base_dust = 0i128;
     for os in book.values() {
-        let b: u64 = os.values().filter(|o| !o.sell).map(|o| o.amount).sum();
-        let s: u64 = os.values().filter(|o| o.sell).map(|o| o.amount).sum();
+        let b: u64 = os.iter().filter(|o| !o.2.sell).map(|o| o.2.amount).sum();
+        let s: u64 = os.iter().filter(|o| o.2.sell).map(|o| o.2.amount).sum();
         let c = clear(curve, params, b, s).expect("clear");
         let (mut q_out, mut t_out) = (0u64, 0u64);
-        for (u, o) in os {
+        for (u, _, o) in os {
             let t = tokens.entry(*u).or_default();
             if o.sell {
                 let f = seller_fill(&c, o.amount, l0.fee_bps).unwrap();
@@ -363,7 +586,7 @@ fn main() {
         "summary: {} wallets, {} globs with orders, {landed} orders ({} sell orders), raise {:.3} SOL -> pool {:.3} SOL + {:.1}M tokens, {} tokens burned",
         n_users,
         book.len(),
-        book.values().flat_map(|g| g.values()).filter(|o| o.sell).count(),
+        book.values().flatten().filter(|o| o.2.sell).count(),
         raise as f64 / 1e9,
         lg.pool_quote_in as f64 / 1e9,
         lg.pool_base_in as f64 / 1e12,

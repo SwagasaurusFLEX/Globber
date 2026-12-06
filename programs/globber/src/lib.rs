@@ -1,7 +1,7 @@
 //! Globber: a Solana token launchpad whose bonding-curve phase runs as frequent batch auctions
 //! ("globs"). Same glob, same price. See SPEC.md.
 //!
-//! Instructions: config, create_launch, place_order, settle_glob, claim, sweep_fees (deliverable 3),
+//! Instructions: config, create_launch, place_order, record_glob, claim, sweep_fees (deliverable 3, v0.3),
 //! graduate into Raydium CPMM and claim_vested (deliverable 4).
 
 use anchor_lang::prelude::*;
@@ -34,30 +34,37 @@ pub mod globber {
         instructions::update_config(ctx, args)
     }
 
+    /// Admin: resize a v0.2 config account and write the v0.3 fields (one-time, SPEC 14.8).
+    pub fn migrate_config(ctx: Context<MigrateConfig>, args: ConfigArgs) -> Result<()> {
+        instructions::migrate_config(ctx, args)
+    }
+
     /// Create the mint, metadata, vaults and launch. Opens the opening glob. No order (SPEC 10).
     pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Result<()> {
         instructions::create_launch(ctx, args)
     }
 
-    /// Escrow a buy (quote) or sell (base) into glob `glob_id` (SPEC 5).
+    /// Escrow a buy (quote) or sell (base). The order joins whatever glob is open when it lands
+    /// (SPEC 14). `nonce` makes retries safe; `limit` and `deadline_slot` are the user's guards.
     pub fn place_order(
         ctx: Context<PlaceOrder>,
-        glob_id: u64,
+        nonce: u64,
         side: OrderSide,
         amount: u64,
         limit: Option<LimitPriceArg>,
+        deadline_slot: Option<u64>,
     ) -> Result<()> {
-        instructions::place_order(ctx, glob_id, side, amount, limit)
+        instructions::place_order(ctx, nonce, side, amount, limit, deadline_slot)
     }
 
-    /// Permissionless: settle the current glob if it has closed.
-    pub fn settle_glob(ctx: Context<SettleGlob>, glob_id: u64) -> Result<()> {
-        instructions::settle_glob(ctx, glob_id)
+    /// Permissionless: close the open glob if due and record the closed glob's result (SPEC 14.5).
+    pub fn record_glob(ctx: Context<RecordGlob>, glob_id: u64) -> Result<()> {
+        instructions::record_glob(ctx, glob_id)
     }
 
     /// Permissionless: deliver an order's fill and refunds to its owner (SPEC 5.1).
-    pub fn claim(ctx: Context<Claim>, glob_id: u64) -> Result<()> {
-        instructions::claim(ctx, glob_id)
+    pub fn claim(ctx: Context<Claim>) -> Result<()> {
+        instructions::claim(ctx)
     }
 
     /// Permissionless: move accrued fees to the ops account.

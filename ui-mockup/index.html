@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GLOBBER · OOZE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=VT323&display=swap" rel="stylesheet">
+<style>
+/* Mockup only: fake data, no wallet, no chain. Palette and type from ooze.run. */
+:root {
+  --ooze: #00ff55;
+  --ooze-dim: #00ff5588;
+  --ooze-faint: #00ff5522;
+  --ooze-glow: #00ff5540;
+  --red: #ff4444;
+  --yellow: #ffcc00;
+  --bg: #000;
+  --panel: rgba(0, 20, 8, 0.55);
+  --fg: #b8e8c4;
+  --fg-dim: #4a8a5a;
+  --mono: "JetBrains Mono", Menlo, Consolas, monospace;
+  --display: "VT323", var(--mono);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ooze); font-family: var(--mono); font-size: 14px; line-height: 1.5; min-height: 100vh; }
+a { color: var(--ooze); text-decoration: none; cursor: pointer; }
+a:hover { text-shadow: 0 0 8px var(--ooze); }
+
+.scanlines { position: fixed; inset: 0; pointer-events: none; z-index: 50;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,0) 0, rgba(0,0,0,0) 2px, rgba(0,255,85,0.025) 3px);
+}
+.vignette { position: fixed; inset: 0; pointer-events: none; z-index: 49; background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.75) 100%); }
+
+/* nav */
+nav { display: flex; align-items: center; gap: 26px; padding: 18px 30px; border-bottom: 1px solid var(--ooze-faint); position: relative; z-index: 10; }
+nav .logo { font-family: var(--display); font-size: 34px; letter-spacing: 6px; text-shadow: 0 0 12px var(--ooze), 0 0 30px var(--ooze-glow); animation: pulse-slow 4s ease-in-out infinite; }
+nav .logo small { font-family: var(--mono); font-size: 10px; letter-spacing: 3px; opacity: .5; margin-left: 8px; }
+nav .links { display: flex; gap: 22px; font-size: 12px; letter-spacing: 3px; }
+nav .links a { opacity: .6; } nav .links a.active { opacity: 1; border-bottom: 1px solid var(--ooze); }
+nav .spacer { flex: 1; }
+.net { font-size: 10px; letter-spacing: 2px; color: var(--yellow); border: 1px solid #ffcc0066; padding: 3px 8px; }
+
+button, .btn { background: transparent; border: 1px solid var(--ooze); color: var(--ooze); padding: 10px 20px; font-family: inherit; font-size: 12px; font-weight: 700; letter-spacing: 3px; cursor: pointer; transition: all .25s; text-shadow: 0 0 8px var(--ooze-glow); }
+button:hover:not(:disabled) { background: var(--ooze); color: #000; box-shadow: 0 0 30px var(--ooze); text-shadow: none; }
+button:disabled { opacity: .35; cursor: not-allowed; }
+button.big { width: 100%; padding: 16px; font-size: 14px; }
+button.sell { border-color: var(--red); color: var(--red); text-shadow: 0 0 8px #ff444440; }
+button.sell:hover:not(:disabled) { background: var(--red); color: #000; box-shadow: 0 0 30px var(--red); }
+
+.shell { max-width: 1240px; margin: 0 auto; padding: 30px; position: relative; z-index: 10; }
+.panel { background: var(--panel); border: 1px solid var(--ooze-dim); padding: 22px; box-shadow: 0 0 30px var(--ooze-faint), inset 0 0 50px rgba(0,255,85,.03); }
+.h { font-size: 11px; letter-spacing: 3px; opacity: .7; margin: 0 0 14px; }
+.h::before { content: "// "; opacity: .6; }
+.dim { color: var(--fg-dim); }
+.fg { color: var(--fg); }
+.tag { display: inline-block; font-size: 10px; letter-spacing: 2px; padding: 2px 7px; border: 1px solid var(--ooze-dim); }
+.tag.y { color: var(--yellow); border-color: #ffcc0077; }
+.tag.r { color: var(--red); border-color: #ff444477; }
+.tag.live { animation: pulse-fast 1.2s infinite; }
+@keyframes pulse-slow { 0%,100% { opacity: .85 } 50% { opacity: 1 } }
+@keyframes pulse-fast { 0%,100% { opacity: .55 } 50% { opacity: 1 } }
+
+/* launches grid */
+.hero { text-align: center; padding: 30px 0 40px; }
+.hero .big { font-family: var(--display); font-size: 72px; letter-spacing: 14px; line-height: 1; text-shadow: 0 0 20px var(--ooze), 0 0 60px var(--ooze-glow); }
+.hero .sub { font-size: 12px; letter-spacing: 4px; opacity: .8; margin-top: 10px; }
+.hero .sub2 { font-size: 11px; letter-spacing: 2px; opacity: .45; margin-top: 6px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 18px; }
+.card { cursor: pointer; transition: all .2s; }
+.card:hover { border-color: var(--ooze); box-shadow: 0 0 40px var(--ooze-glow); transform: translateY(-2px); }
+.card .top { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
+.blob { width: 52px; height: 52px; border-radius: 46% 54% 60% 40% / 50% 42% 58% 50%; background: radial-gradient(circle at 35% 30%, #aaffc8, var(--ooze) 40%, #007a28); box-shadow: 0 0 18px var(--ooze-glow); flex-shrink: 0; display: grid; place-items: center; color: #000; font-weight: 700; font-size: 13px; }
+.card .name { font-size: 15px; font-weight: 700; letter-spacing: 2px; }
+.card .row { display: flex; justify-content: space-between; font-size: 12px; margin-top: 4px; }
+.bar { height: 8px; border: 1px solid var(--ooze-dim); margin-top: 12px; position: relative; overflow: hidden; }
+.bar > i { position: absolute; inset: 0 auto 0 0; background: var(--ooze); box-shadow: 0 0 12px var(--ooze); }
+.filters { display: flex; gap: 10px; margin-bottom: 18px; font-size: 11px; letter-spacing: 2px; }
+.filters a { opacity: .5; } .filters a.on { opacity: 1; }
+
+/* launch page */
+.lp-head { display: flex; gap: 20px; align-items: center; margin-bottom: 20px; }
+.lp-head .blob { width: 74px; height: 74px; font-size: 18px; }
+.lp-head .name { font-family: var(--display); font-size: 46px; letter-spacing: 6px; line-height: 1; text-shadow: 0 0 16px var(--ooze-glow); }
+.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 18px; }
+.tile { border: 1px solid var(--ooze-faint); padding: 12px 14px; background: var(--panel); }
+.tile .k { font-size: 10px; letter-spacing: 2px; opacity: .55; }
+.tile .v { font-family: var(--display); font-size: 30px; line-height: 1.1; text-shadow: 0 0 10px var(--ooze-glow); }
+.cols { display: grid; grid-template-columns: 1fr 360px; gap: 18px; }
+canvas { width: 100%; height: 240px; display: block; }
+
+/* glob strip */
+.globs { display: flex; gap: 6px; align-items: flex-end; height: 96px; overflow: hidden; }
+.g { flex: 0 0 34px; border: 1px solid var(--ooze-dim); display: flex; flex-direction: column; justify-content: flex-end; position: relative; font-size: 9px; text-align: center; transition: all .4s; }
+.g i { display: block; background: var(--ooze-dim); }
+.g span { position: absolute; bottom: -16px; left: 0; right: 0; opacity: .5; }
+.g.open { border-color: var(--ooze); box-shadow: 0 0 18px var(--ooze); animation: pulse-fast 1s infinite; }
+.g.open i { background: var(--ooze); }
+.g.mine::after { content: "◆"; position: absolute; top: -14px; left: 0; right: 0; font-size: 10px; color: var(--yellow); }
+
+.open-glob { display: flex; gap: 18px; align-items: center; margin-top: 26px; padding-top: 16px; border-top: 1px dashed var(--ooze-faint); font-size: 12px; }
+.goo { width: 46px; height: 46px; filter: url(#goo); position: relative; flex-shrink: 0; }
+.goo b { position: absolute; border-radius: 50%; background: var(--ooze); box-shadow: 0 0 14px var(--ooze); }
+.goo b:nth-child(1) { width: 26px; height: 26px; left: 10px; top: 10px; animation: wob 2s ease-in-out infinite; }
+.goo b:nth-child(2) { width: 12px; height: 12px; left: 17px; top: 17px; animation: orbit 1.6s linear infinite; }
+@keyframes wob { 50% { transform: scale(1.18) } }
+@keyframes orbit { from { transform: rotate(0) translateX(17px) } to { transform: rotate(360deg) translateX(17px) } }
+
+/* trade box */
+.seg { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
+.seg a { text-align: center; padding: 10px; border: 1px solid var(--ooze-dim); font-size: 12px; letter-spacing: 3px; opacity: .5; }
+.seg a.on { opacity: 1; background: var(--ooze-faint); border-color: var(--ooze); }
+.seg a.on.s { color: var(--red); border-color: var(--red); background: #ff444418; }
+label.f { display: block; font-size: 10px; letter-spacing: 3px; opacity: .6; margin: 12px 0 6px; }
+input[type=text] { width: 100%; background: #000; border: 1px solid var(--ooze-dim); color: var(--ooze); padding: 13px 14px; font-family: inherit; font-size: 18px; outline: none; }
+input[type=text]:focus { border-color: var(--ooze); box-shadow: 0 0 20px var(--ooze-glow); }
+.quick { display: flex; gap: 6px; margin-top: 8px; }
+.quick a { flex: 1; text-align: center; font-size: 11px; border: 1px solid var(--ooze-faint); padding: 4px 0; }
+.kv { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px dotted var(--ooze-faint); }
+.kv .k { opacity: .6; }
+.note { font-size: 11px; opacity: .55; margin-top: 12px; line-height: 1.6; }
+
+/* orders */
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th { text-align: left; font-weight: 400; font-size: 10px; letter-spacing: 2px; opacity: .55; padding: 6px 8px; border-bottom: 1px solid var(--ooze-faint); }
+td { padding: 8px; border-bottom: 1px dotted var(--ooze-faint); color: var(--fg); }
+td.side-b { color: var(--ooze); } td.side-s { color: var(--red); }
+.toast { position: fixed; right: 24px; bottom: 24px; z-index: 60; background: #010a04; border: 1px solid var(--ooze); box-shadow: 0 0 30px var(--ooze-glow); padding: 14px 18px; font-size: 12px; max-width: 360px; opacity: 0; transform: translateY(10px); transition: all .3s; }
+.toast.on { opacity: 1; transform: none; }
+
+/* create */
+.create { max-width: 640px; margin: 0 auto; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.drop { border: 1px dashed var(--ooze-dim); min-height: 150px; display: flex; gap: 18px; align-items: center; justify-content: center; font-size: 11px; letter-spacing: 2px; cursor: pointer; transition: all .2s; padding: 16px; }
+.drop:hover, .drop.over { border-color: var(--ooze); box-shadow: 0 0 24px var(--ooze-glow); }
+.drop .pv { width: 118px; height: 118px; border: 1px solid var(--ooze-dim); background: #000 center/cover no-repeat; flex-shrink: 0; display: grid; place-items: center; opacity: .9; }
+.drop .info { opacity: .7; line-height: 1.8; }
+.drop .info b { color: var(--ooze); opacity: 1; }
+.err { color: var(--red); font-size: 11px; margin-top: 6px; min-height: 16px; }
+.blob.img { background: #000 center/cover no-repeat; color: transparent; border-radius: 50%; border: 1px solid var(--ooze-dim); }
+.banner { height: 120px; border: 1px solid var(--ooze-faint); background: #000 center/cover no-repeat; margin-bottom: 18px; }
+
+.hidden { display: none !important; }
+footer { text-align: center; font-size: 10px; letter-spacing: 3px; opacity: .35; padding: 40px 0; position: relative; z-index: 10; }
+@media (max-width: 900px) { .cols { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<div class="scanlines"></div><div class="vignette"></div>
+<svg width="0" height="0" style="position:absolute"><filter id="goo"><feGaussianBlur in="SourceGraphic" stdDeviation="4" result="b"/><feColorMatrix in="b" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9"/></filter></svg>
+
+<nav>
+  <a class="logo" data-go="home">GLOBBER<small>BY OOZE</small></a>
+  <div class="links">
+    <a data-go="home" class="active">LAUNCHES</a>
+    <a data-go="create">CREATE</a>
+    <a data-go="how">HOW IT WORKS</a>
+  </div>
+  <div class="spacer"></div>
+  <span class="net">DEVNET · NOT REAL MONEY</span>
+  <button id="connect">CONNECT</button>
+</nav>
+
+<!-- HOME -->
+<div class="shell" id="v-home">
+  <div class="hero">
+    <div class="big">GLOBBER</div>
+    <div class="sub">FAIR LAUNCHES. EVERYONE IN THE GLOB GETS THE SAME PRICE.</div>
+    <div class="sub2">no snipers · no bundlers · no first-in-block advantage</div>
+  </div>
+  <div class="filters"><a class="on">// LIVE</a><a>// NEW</a><a>// ABOUT TO GRADUATE</a><a>// GRADUATED</a></div>
+  <div class="grid" id="grid"></div>
+</div>
+
+<!-- LAUNCH -->
+<div class="shell hidden" id="v-launch">
+  <div class="banner hidden" id="lp-banner"></div>
+  <div class="lp-head">
+    <div class="blob" id="lp-blob">SLM</div>
+    <div>
+      <div class="name" id="lp-name">SLIME</div>
+      <div class="dim" style="font-size:12px">$<span id="lp-sym">SLM</span> · creator 7xQe…r9Kd · mint 8DH4…BxT <a class="tag" style="margin-left:6px">COPY</a></div>
+    </div>
+    <div class="spacer" style="flex:1"></div>
+    <span class="tag live" id="lp-phase">CURVE · LIVE</span>
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">PRICE (SOL)</div><div class="v" id="t-price">–</div></div>
+    <div class="tile"><div class="k">MARKET CAP</div><div class="v" id="t-mcap">–</div></div>
+    <div class="tile"><div class="k">RAISED</div><div class="v" id="t-raised">–</div></div>
+    <div class="tile"><div class="k">GLOBS</div><div class="v" id="t-globs">–</div></div>
+    <div class="tile"><div class="k">HOLDERS</div><div class="v" id="t-holders">–</div></div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <div class="panel" style="margin-bottom:18px">
+        <div class="h">CLEARING PRICE PER GLOB</div>
+        <canvas id="chart"></canvas>
+        <div class="kv" style="margin-top:10px;border:0"><span class="k">GRADUATION → RAYDIUM</span><span id="grad-txt">–</span></div>
+        <div class="bar" style="height:12px;margin-top:4px"><i id="grad-bar"></i></div>
+      </div>
+      <div class="panel" style="margin-bottom:18px">
+        <div class="h">GLOBS</div>
+        <div class="globs" id="globs"></div>
+        <div class="open-glob">
+          <div class="goo"><b></b><b></b></div>
+          <div style="flex:1">
+            <div class="fg"><b style="color:var(--ooze)">GLOB #<span id="og-id">0</span> OPEN</b> · <span id="og-n">0</span> orders · <span id="og-buy">0</span> SOL in · <span id="og-sell">0</span> tokens out</div>
+            <div class="dim" id="og-msg">closes at a random slot · nobody knows when, not even the validator</div>
+          </div>
+          <span class="tag" id="og-age">0 SLOTS</span>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="h">MY ORDERS</div>
+        <table><thead><tr><th>GLOB</th><th>SIDE</th><th>AMOUNT</th><th>CLEARED AT</th><th>RECEIVED</th><th>STATUS</th></tr></thead><tbody id="orders"><tr><td colspan="6" class="dim">connect a wallet and place an order</td></tr></tbody></table>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel" style="position:sticky;top:20px">
+        <div class="seg"><a class="on" id="tab-b">BUY</a><a id="tab-s">SELL</a></div>
+        <label class="f" id="amt-label">YOU PAY (SOL)</label>
+        <input type="text" id="amt" value="0.5">
+        <div class="quick" id="quick"></div>
+        <div style="margin-top:16px">
+          <div class="kv"><span class="k">EST. PRICE (IF ALONE)</span><span id="q-price">–</span></div>
+          <div class="kv"><span class="k" id="q-out-k">EST. YOU GET</span><span id="q-out">–</span></div>
+          <div class="kv"><span class="k">MAX PRICE (25% SLIPPAGE)</span><span id="q-limit">–</span></div>
+          <div class="kv"><span class="k">DEADLINE</span><span>150 slots · ~60 s</span></div>
+          <div class="kv"><span class="k">FEE</span><span>1%</span></div>
+        </div>
+        <button class="big" id="place" style="margin-top:18px">PLACE BUY ORDER</button>
+        <div class="note">Your order joins the open glob. When it closes, everyone in it gets the <b>same price</b>. Your tokens land in your wallet a moment later. If the price would pass your limit, nothing happens and nothing is charged.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CREATE -->
+<div class="shell hidden" id="v-create">
+  <div class="create panel">
+    <div class="h">CREATE A LAUNCH</div>
+    <div class="two">
+      <div><label class="f">NAME</label><input type="text" id="c-name" placeholder="SLIME" maxlength="32"></div>
+      <div><label class="f">TICKER</label><input type="text" id="c-sym" placeholder="SLM" maxlength="10"></div>
+    </div>
+    <label class="f">IMAGE OR GIF</label>
+    <div class="drop" id="drop-img"><div class="pv" id="pv-img">+</div>
+      <div class="info"><b>DROP AN IMAGE OR GIF · OR CLICK</b><br>JPG · PNG · GIF · WEBP · max 15 MB<br>square, 1000×1000 recommended<br>GIFs stay animated</div></div>
+    <input type="file" id="f-img" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
+    <div class="err" id="err-img"></div>
+    <label class="f">BANNER (OPTIONAL)</label>
+    <div class="drop" id="drop-ban" style="min-height:90px"><div class="info"><b>DROP A BANNER · OR CLICK</b><br>3:1 wide · JPG · PNG · GIF · WEBP · max 15 MB</div></div>
+    <input type="file" id="f-ban" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
+    <div class="err" id="err-ban"></div>
+    <label class="f">DESCRIPTION</label><input type="text" id="c-desc" placeholder="it oozes">
+    <div class="two">
+      <div><label class="f">X / TWITTER (OPTIONAL)</label><input type="text" placeholder="https://x.com/..."></div>
+      <div><label class="f">TELEGRAM (OPTIONAL)</label><input type="text" placeholder="https://t.me/..."></div>
+    </div>
+    <label class="f">WEBSITE (OPTIONAL)</label><input type="text" placeholder="https://...">
+    <div class="two">
+      <div><label class="f">GRADUATION TARGET</label><input type="text" value="85 SOL"></div>
+      <div><label class="f">PRICE BAND PER GLOB</label><input type="text" value="OFF"></div>
+    </div>
+    <div class="two">
+      <div><label class="f">CREATOR ALLOCATION</label><input type="text" value="0%"></div>
+      <div><label class="f">VESTING</label><input type="text" value="—"></div>
+    </div>
+    <div class="note">Name, ticker, image and links are permanent once launched (they're in the coin's on-chain metadata). The first glob stays open ~30 s (random close) so everyone who shows up early gets the same price as the first buyer. Graduation moves the liquidity into Raydium and burns the LP.</div>
+    <div class="err" id="err-create"></div>
+    <button class="big" id="launch-it" style="margin-top:10px">LAUNCH IT</button>
+  </div>
+</div>
+
+<!-- HOW -->
+<div class="shell hidden" id="v-how">
+  <div class="panel" style="max-width:820px;margin:0 auto">
+    <div class="h">HOW GLOBBER WORKS</div>
+    <p class="fg">01 · <b style="color:var(--ooze)">ORDER.</b> You send SOL (or tokens to sell). It's held by the program and your order joins the open glob.</p>
+    <p class="fg">02 · <b style="color:var(--ooze)">GLOB CLOSES.</b> At a random slot nobody can predict. The first glob of a launch lasts ~30 s; after that, 1–2 seconds.</p>
+    <p class="fg">03 · <b style="color:var(--ooze)">ONE PRICE.</b> All buys and sells in the glob clear at the same price on the curve. Being first in the glob gets you nothing.</p>
+    <p class="fg">04 · <b style="color:var(--ooze)">DELIVERED.</b> Tokens and refunds land in your wallet. If they don't, hit CLAIM — anyone can.</p>
+    <p class="fg">05 · <b style="color:var(--ooze)">GRADUATE.</b> At the target, liquidity moves to Raydium and the LP tokens are burned.</p>
+  </div>
+</div>
+
+<footer>GLOBBER · OOZE · FAIR LAUNCHES · APPLY TO BLOCKCHAIN</footer>
+<div class="toast" id="toast"></div>
+
+<script>
+// ---------- fake world (constant-product curve with virtual reserves, SPEC-like) ----------
+const V_SOL = 30, V_TOK = 1_073_000_000, TARGET = 85;
+const names = [["SLIME","SLM"],["GOOP","GOOP"],["OOZE CAT","OCAT"],["SLUDGE","SLDG"],["MUCUS","MUC"],["BLOB","BLOB"],["GELATO","GEL"],["DRIP","DRIP"]];
+const launches = names.map(([n, s], i) => ({ n, s, raised: [3, 41, 0.4, 77, 12, 63, 22, 1.1][i], globs: [12, 220, 0, 610, 75, 400, 140, 2][i] }));
+const fmt = (x, d = 2) => x.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const priceAt = raised => { const q = V_SOL + raised, t = V_SOL * V_TOK / q; return q / t; };
+
+function renderGrid() {
+  grid.innerHTML = launches.map((l, i) => `
+    <div class="panel card" data-i="${i}">
+      <div class="top"><div class="blob ${l.img ? "img" : ""}" style="${l.img ? `background-image:url(${l.img})` : ""}">${l.s.slice(0,4)}</div>
+        <div><div class="name">${l.n}</div><div class="dim" style="font-size:11px">$${l.s} · ${l.globs} globs</div></div></div>
+      <div class="row"><span class="dim">PRICE</span><span class="fg">${priceAt(l.raised).toExponential(2)} SOL</span></div>
+      <div class="row"><span class="dim">RAISED</span><span class="fg">${fmt(l.raised)} / ${TARGET} SOL</span></div>
+      <div class="bar"><i style="width:${Math.min(100, l.raised / TARGET * 100)}%"></i></div>
+      <div class="row" style="margin-top:10px">${l.raised > 70 ? '<span class="tag y">ABOUT TO GRADUATE</span>' : l.globs < 3 ? '<span class="tag live">OPENING GLOB</span>' : '<span class="tag">LIVE</span>'}</div>
+    </div>`).join("");
+  grid.querySelectorAll(".card").forEach(c => c.onclick = () => openLaunch(+c.dataset.i));
+}
+
+// ---------- launch page simulation ----------
+let L, sim, side = "buy", connected = false, myOrders = [];
+function openLaunch(i) {
+  const l = launches[i];
+  L = { ...l, idx: i, history: [], open: { id: l.globs, n: 0, buy: 0, sell: 0, age: 0, mine: [] }, holders: 40 + l.globs * 3 };
+  // seed price history
+  let r = Math.max(0, l.raised - Math.min(l.raised, 8));
+  for (let g = Math.max(0, l.globs - 40); g < l.globs; g++) { r += (l.raised - r) / 6 + Math.random() * .05; L.history.push({ id: g, price: priceAt(r), n: 1 + (Math.random() * 5 | 0) }); }
+  lp_name.textContent = l.n; lp_sym.textContent = l.s; lp_blob.textContent = l.s.slice(0, 4);
+  lp_blob.className = "blob" + (l.img ? " img" : ""); lp_blob.style.backgroundImage = l.img ? `url(${l.img})` : "";
+  const bn = document.getElementById("lp-banner"); bn.classList.toggle("hidden", !l.banner); bn.style.backgroundImage = l.banner ? `url(${l.banner})` : "";
+  document.getElementById("lp-phase").textContent = "CURVE · LIVE";
+  myOrders = []; renderOrders();
+  go("launch"); drawAll();
+  clearInterval(sim); sim = setInterval(tick, 400);
+}
+const lp_name = document.getElementById("lp-name"), lp_sym = document.getElementById("lp-sym"), lp_blob = document.getElementById("lp-blob");
+
+function tick() {
+  const o = L.open;
+  o.age++;
+  if (Math.random() < 0.18) { o.n++; if (Math.random() < .8) o.buy += +(Math.random() * 0.8).toFixed(2); else o.sell += Math.random() * 4e6 | 0; }
+  const minAge = L.history.length < 1 ? 25 : 2;
+  if (o.n > 0 && o.age >= minAge && (Math.random() < .35 || o.age > 6)) closeGlob();
+  drawAll();
+}
+
+function closeGlob() {
+  const o = L.open;
+  const net = o.buy - o.sell * priceAt(L.raised);
+  L.raised = Math.max(0, Math.min(TARGET, L.raised + net * .99));
+  const price = priceAt(L.raised);
+  L.history.push({ id: o.id, price, n: o.n, mine: o.mine.length > 0 });
+  L.globs++; L.holders += o.n > 2 ? 1 : 0;
+  o.mine.forEach(m => { m.status = "CLEARED"; m.price = price; m.got = m.side === "BUY" ? (m.amt * .99 / price) : m.amt * price * .99; setTimeout(() => { m.status = "DELIVERED"; renderOrders(); toast(`◆ ${m.side === "BUY" ? fmt(m.got, 0) + " $" + L.s : fmt(m.got, 4) + " SOL"} landed in your wallet · glob #${o.id}`); }, 900); });
+  renderOrders();
+  L.open = { id: o.id + 1, n: 0, buy: 0, sell: 0, age: 0, mine: [] };
+  if (L.raised >= TARGET) { clearInterval(sim); document.getElementById("lp-phase").textContent = "GRADUATED · RAYDIUM"; }
+}
+
+function drawAll() {
+  const p = priceAt(L.raised);
+  t("t-price", p.toExponential(2)); t("t-mcap", fmt(p * 1e9, 0) + " SOL"); t("t-raised", fmt(L.raised) + " SOL");
+  t("t-globs", L.globs); t("t-holders", L.holders);
+  t("grad-txt", `${fmt(L.raised)} / ${TARGET} SOL · ${fmt(L.raised / TARGET * 100, 1)}%`);
+  document.getElementById("grad-bar").style.width = Math.min(100, L.raised / TARGET * 100) + "%";
+  const o = L.open;
+  t("og-id", o.id); t("og-n", o.n); t("og-buy", fmt(o.buy)); t("og-sell", fmt(o.sell, 0)); t("og-age", o.age + " SLOTS");
+  t("og-msg", o.n === 0 ? "waiting for the first order · a glob only opens when someone trades"
+    : L.history.length < 1 ? "opening glob · at least 25 slots, then closes at a random slot (avg ~30 s)"
+    : "closes at a random slot · nobody knows when, not even the validator");
+  // glob strip
+  const hs = L.history.slice(-24), mx = Math.max(...hs.map(h => h.n), 4);
+  document.getElementById("globs").innerHTML = hs.map(h => `<div class="g ${h.mine ? "mine" : ""}"><i style="height:${h.n / mx * 70}px"></i><span>${h.id}</span></div>`).join("")
+    + `<div class="g open"><i style="height:${Math.max(2, o.n / mx * 70)}px"></i><span>${o.id}</span></div>`;
+  quote(); chart();
+}
+const t = (id, v) => document.getElementById(id).textContent = v;
+
+function chart() {
+  const c = document.getElementById("chart"), dpr = devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const x = c.getContext("2d"); x.scale(dpr, dpr);
+  const W = c.clientWidth, H = c.clientHeight, hs = L.history.slice(-60);
+  if (hs.length < 2) { x.fillStyle = "#00ff5588"; x.font = "12px JetBrains Mono"; x.fillText("// no globs yet", 10, 20); return; }
+  const ps = hs.map(h => h.price), lo = Math.min(...ps) * .98, hi = Math.max(...ps) * 1.02;
+  const X = i => i / (hs.length - 1) * (W - 10) + 5, Y = v => H - 10 - (v - lo) / (hi - lo || 1) * (H - 20);
+  x.strokeStyle = "#00ff5514"; for (let g = 0; g < 5; g++) { x.beginPath(); x.moveTo(0, g * H / 4); x.lineTo(W, g * H / 4); x.stroke(); }
+  const grad = x.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, "#00ff5544"); grad.addColorStop(1, "#00ff5500");
+  x.beginPath(); hs.forEach((h, i) => { if (i) x.lineTo(X(i), Y(hs[i - 1].price)); x.lineTo(X(i), Y(h.price)); });
+  x.lineTo(W - 5, H); x.lineTo(5, H); x.fillStyle = grad; x.fill();
+  x.beginPath(); hs.forEach((h, i) => { if (i) x.lineTo(X(i), Y(hs[i - 1].price)); else x.moveTo(X(i), Y(h.price)); x.lineTo(X(i), Y(h.price)); });
+  x.strokeStyle = "#00ff55"; x.lineWidth = 2; x.shadowColor = "#00ff55"; x.shadowBlur = 10; x.stroke(); x.shadowBlur = 0;
+  hs.forEach((h, i) => { if (h.mine) { x.fillStyle = "#ffcc00"; x.beginPath(); x.arc(X(i), Y(h.price), 4, 0, 7); x.fill(); } });
+}
+
+function quote() {
+  const a = parseFloat(document.getElementById("amt").value) || 0, p = priceAt(L.raised);
+  if (side === "buy") {
+    const after = priceAt(L.raised + a * .99);
+    t("q-price", after.toExponential(3) + " SOL"); t("q-out", fmt(a * .99 / ((p + after) / 2), 0) + " $" + L.s);
+    t("q-limit", (after * 1.25).toExponential(3) + " SOL");
+  } else {
+    const after = priceAt(Math.max(0, L.raised - a * p));
+    t("q-price", after.toExponential(3) + " SOL"); t("q-out", fmt(a * after * .99, 4) + " SOL");
+    t("q-limit", (after * .75).toExponential(3) + " SOL (min)");
+  }
+}
+
+function setSide(s) {
+  side = s;
+  document.getElementById("tab-b").className = s === "buy" ? "on" : "";
+  document.getElementById("tab-s").className = s === "sell" ? "on s" : "";
+  t("amt-label", s === "buy" ? "YOU PAY (SOL)" : "YOU SELL ($" + L.s + ")");
+  t("q-out-k", s === "buy" ? "EST. YOU GET" : "EST. YOU RECEIVE");
+  document.getElementById("amt").value = s === "buy" ? "0.5" : "1000000";
+  const q = s === "buy" ? ["0.1", "0.5", "1", "5"] : ["25%", "50%", "75%", "100%"];
+  document.getElementById("quick").innerHTML = q.map(v => `<a>${v}${s === "buy" ? " SOL" : ""}</a>`).join("");
+  document.querySelectorAll("#quick a").forEach((el, i) => el.onclick = () => { document.getElementById("amt").value = s === "buy" ? q[i] : (2.5e6 * (i + 1)).toFixed(0); quote(); });
+  const b = document.getElementById("place"); b.textContent = s === "buy" ? "PLACE BUY ORDER" : "PLACE SELL ORDER"; b.className = "big" + (s === "sell" ? " sell" : "");
+  quote();
+}
+
+function place() {
+  if (!connected) return toast("// connect a wallet first");
+  const a = parseFloat(document.getElementById("amt").value); if (!(a > 0)) return;
+  const o = L.open, m = { glob: o.id, side: side.toUpperCase(), amt: a, status: "IN GLOB" };
+  o.n++; if (side === "buy") o.buy += a; else o.sell += a;
+  o.mine.push(m); myOrders.unshift(m); renderOrders(); drawAll();
+  toast(`order joined glob #${o.id} · same price as everyone in it`);
+}
+
+function renderOrders() {
+  const tb = document.getElementById("orders");
+  if (!myOrders.length) { tb.innerHTML = `<tr><td colspan="6" class="dim">${connected ? "no orders yet" : "connect a wallet and place an order"}</td></tr>`; return; }
+  tb.innerHTML = myOrders.map(m => `<tr>
+    <td>#${m.glob}</td><td class="side-${m.side === "BUY" ? "b" : "s"}">${m.side}</td>
+    <td>${m.side === "BUY" ? fmt(m.amt) + " SOL" : fmt(m.amt, 0) + " $" + L.s}</td>
+    <td>${m.price ? m.price.toExponential(3) : "—"}</td>
+    <td>${m.got ? (m.side === "BUY" ? fmt(m.got, 0) + " $" + L.s : fmt(m.got, 4) + " SOL") : "—"}</td>
+    <td>${m.status === "IN GLOB" ? '<span class="tag live">IN GLOB</span>' : m.status === "CLEARED" ? '<span class="tag y">DELIVERING</span>' : '<span class="tag">DELIVERED</span>'}</td></tr>`).join("");
+}
+
+let tt; function toast(msg) { const el = document.getElementById("toast"); el.innerHTML = msg; el.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => el.classList.remove("on"), 2600); }
+
+function go(v) {
+  ["home", "launch", "create", "how"].forEach(k => document.getElementById("v-" + k).classList.toggle("hidden", k !== v));
+  document.querySelectorAll("nav .links a").forEach(a => a.classList.toggle("active", a.dataset.go === v || (v === "launch" && a.dataset.go === "home")));
+  if (v !== "launch") clearInterval(sim);
+  scrollTo(0, 0);
+}
+document.querySelectorAll("[data-go]").forEach(a => a.onclick = () => go(a.dataset.go));
+document.getElementById("connect").onclick = e => { connected = !connected; e.target.textContent = connected ? "7xQe…r9Kd" : "CONNECT"; renderOrders(); toast(connected ? "// wallet connected (mock)" : "// disconnected"); };
+document.getElementById("tab-b").onclick = () => setSide("buy");
+document.getElementById("tab-s").onclick = () => setSide("sell");
+document.getElementById("amt").oninput = quote;
+document.getElementById("place").onclick = place;
+addEventListener("resize", () => L && chart());
+
+// ---------- image upload (mockup: stays in the browser; the real site uploads to IPFS) ----------
+const TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"], MAX = 15 * 1024 * 1024;
+const picked = { img: null, ban: null };
+function wireDrop(key) {
+  const drop = document.getElementById("drop-" + key), inp = document.getElementById("f-" + key), err = document.getElementById("err-" + key);
+  const take = f => {
+    err.textContent = "";
+    if (!f) return;
+    if (!TYPES.includes(f.type)) return err.textContent = "// only JPG, PNG, GIF or WEBP";
+    if (f.size > MAX) return err.textContent = `// too big: ${(f.size / 1048576).toFixed(1)} MB (max 15 MB)`;
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    im.onload = () => {
+      picked[key] = url;
+      if (key === "img") {
+        document.getElementById("pv-img").style.backgroundImage = `url(${url})`;
+        document.getElementById("pv-img").textContent = "";
+        if (im.width !== im.height) err.textContent = `// heads up: ${im.width}×${im.height} isn't square, it will be cropped to a circle/square`;
+      } else {
+        drop.style.background = `#000 url(${url}) center/cover no-repeat`; drop.querySelector(".info").style.opacity = 0;
+      }
+    };
+    im.onerror = () => err.textContent = "// that file isn't a readable image";
+    im.src = url;
+  };
+  drop.onclick = () => inp.click();
+  inp.onchange = () => take(inp.files[0]);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); take(e.dataTransfer.files[0]); };
+}
+wireDrop("img"); wireDrop("ban");
+document.getElementById("launch-it").onclick = () => {
+  const n = document.getElementById("c-name").value.trim().toUpperCase(), s = document.getElementById("c-sym").value.trim().toUpperCase();
+  const e = document.getElementById("err-create");
+  if (!n || !s) return e.textContent = "// name and ticker required";
+  if (!picked.img) return e.textContent = "// add an image or gif";
+  e.textContent = "";
+  launches.unshift({ n, s, raised: 0, globs: 0, img: picked.img, banner: picked.ban });
+  renderGrid(); toast(`// ${n} launched (mock) · opening glob is live`); openLaunch(0);
+};
+renderGrid();
+L = { s: "SLM" }; setSide("buy");
+</script>
+</body>
+</html>

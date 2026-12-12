@@ -23,6 +23,14 @@ pub const AMM_POOL_SEED: &[u8] = b"amm_pool";
 /// Token decimals for every Globber coin.
 pub const DECIMALS: u8 = 6;
 
+/// Minimum cliff on a creator allocation: nothing unlocks until 3 days after graduation.
+/// Counted in slots (~400 ms target; real slots run a little slower, so this is 3 days or a bit more).
+pub const MIN_VEST_CLIFF_SLOTS: u64 = 3 * 216_000;
+
+/// Minimum graduation target: 7 SOL (in lamports). Below this the Raydium pool is so thin that a few tenths of a SOL
+/// can double or crash the price after graduation, an easy pump-and-dump on followers (SPEC 15.4).
+pub const MIN_GRADUATION_TARGET: u64 = 7_000_000_000;
+
 /// Global config (SPEC 3.1). Changing it never affects existing launches.
 #[account]
 #[derive(InitSpace)]

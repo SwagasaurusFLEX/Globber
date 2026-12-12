@@ -1,8 +1,9 @@
-# Globber — Specification v0.3
+# Globber — Specification v0.4
 
-Status: **v0.3 approved by David (2026-12-05)** with two changes from the section 14 proposal (a random opening glob;
-limit and deadline on by default in every client). Built and tested: 21 LiteSVM tests pass, and the program is
-deployed on devnet. Section 14 records why v0.3 exists and what changed.
+Status: **v0.4 approved by David (2026-12-12)**: a one-minute opening glob, creator allocation up to 50% with a 3-day
+minimum lock after graduation, creator burns, and an optional creator buy in the launch transaction (section 15).
+Built on v0.3 (approved 2026-12-05, section 14). Built and tested: 24 LiteSVM tests pass, and the program is upgraded
+on devnet.
 The clearing-math crate (deliverable 2, `crates/globber-math`) implements section 6 and is **compiled and tested**:
 20 tests, about 230,000 random globs and 300 simulated launches.
 Date: 2026-12-05. Author: Claude Code for Ooze Labs. Owner: David.
@@ -18,8 +19,8 @@ decisions.
 - Orders are keyed by a client-chosen nonce, so a retry can't place the same order twice.
 - A per-order deadline slot.
 - Limit and deadline are on by default in every client (5.2).
-- The opening glob is random: at least 25 slots, then a 1-in-60 chance per slot, at most 150 (about 30 s on
-  average). Nobody knows its last safe slot.
+- The opening glob is random: at least 150 slots, then a 1-in-60 chance per slot, at most 400 (about 83 s on
+  average; v0.4, was 25/150). Nobody knows its last safe slot.
 - One user may place several orders, on either side, in the same glob.
 - The keeper alerts when a closed glob stays unrecorded.
 
@@ -204,14 +205,14 @@ create_launch ──► opening glob ──► glob, glob, glob ... ──► gr
 | `ops_account` | receives the flat fee | Ooze Labs ops wallet |
 | `fee_bps` | flat fee, both sides | 50 (0.5%) |
 | `allowed_quote_mints` | quote assets a launch may use | [wSOL] |
-| `min/max_price_multiple_bps` | bounds on curve slope M | 15000–60000 (1.5×–6×) |
+| `min/max_price_multiple_bps` | bounds on curve slope M | 15000–160000 (1.5×–16×; v0.4, was 6×). UI default 8× |
 | `glob_min_slots / glob_max_slots` | glob length bounds | 2 / 6 |
 | `close_prob_q` (u64 threshold) | per-slot close probability once past min | 2^63 (q = 1/2) |
-| `opening_glob_slots` | guaranteed minimum length of a launch's first glob | 25 (~10 s) |
-| `opening_max_slots` | maximum length of the first glob (≤ 400) | 150 (~60 s) |
+| `opening_glob_slots` | guaranteed minimum length of a launch's first glob | 150 (~60 s; v0.4) |
+| `opening_max_slots` | maximum length of the first glob (≤ 400) | 400 (~2 min 40 s; v0.4) |
 | `opening_close_threshold` (u64) | per-slot close probability of the first glob, once past its minimum | 2^64/60 (q = 1/60) |
 | `min_order_quote / min_order_base` | dust floor | 0.001 SOL / equivalent |
-| `max_creator_alloc_bps` | cap on creator allocation | 1000 (10%) |
+| `max_creator_alloc_bps` | cap on creator allocation (≤ 5000) | 5000 (50%; v0.4) |
 | `min/max_band_bps` | allowed range when a creator turns the price band on | 200–5000 (2%–50%) |
 
 The program copies every relevant value into the `Launch` at creation. Changing the config never changes an
@@ -225,8 +226,8 @@ existing launch.
 | `total_supply` N | default 1,000,000,000 × 10^6 base units |
 | `graduation_target` G | real quote to raise, e.g. 85 SOL |
 | `price_multiple` M | last curve price ÷ first curve price |
-| `creator_alloc_bps` c | 0 to the cap, vested |
-| `vest_cliff_slots`, `vest_duration_slots` | measured **from graduation** |
+| `creator_alloc_bps` c | 0 to the cap, locked then vested |
+| `vest_cliff_slots`, `vest_duration_slots` | measured **from graduation**. With an allocation, the cliff is at least `MIN_VEST_CLIFF_SLOTS` = 648,000 slots (3 days of 400 ms slots; a program constant, v0.4) and the duration is more than 0. No maximum |
 | `band_bps` β | per-glob price band. **0 = off (default).** Otherwise within config bounds. The UI suggests 1000 (10%) |
 | name, symbol, uri | metadata |
 
@@ -370,12 +371,13 @@ It never fails because of timing, so the close always sticks.
 |---|---|---|
 | `initialize_config` / `update_config` | admin | set global config. Affects future launches only |
 | `migrate_config` | admin | one-time resize of a v0.2 config account to v0.3, then writes the config. Affects future launches only |
-| `create_launch(params)` | anyone (the creator) | Validates params against config and derives Q0, T0 and vault amounts. Creates the mint with **mint authority revoked after minting N** and no freeze authority. Writes metadata. Funds the vaults. Opens the opening glob at the creation slot with its own length rule (7.1). **Does not accept an order.** |
+| `create_launch(params)` | anyone (the creator) | Validates params against config and derives Q0, T0 and vault amounts. Creates the mint with **mint authority revoked after minting N** and no freeze authority. Writes metadata. Funds the vaults. Opens the opening glob at the creation slot with its own length rule (7.1). Places no order itself; the client may put the creator's own `place_order` (and a `burn_allocation`) after it in the same transaction, so the creator's buy lands in the opening glob at that glob's price, like everyone in it (v0.4). |
 | `place_order(nonce, side, amount, limit?, deadline_slot?)` | anyone | Rejects if `deadline_slot` is set and has passed (first, before anything else). `advance()`. If the optional `Glob` account passed is the pending glob's, records it (the user fronts the rent and gets it back at the last claim). A wrong or missing account is **ignored, never an error**. Rejects if status ≠ Curve. **Joins the open glob, or opens the next one at this slot.** If `limit` is set, rejects when the indicative clearing price is past it (6.8). Escrows the funds: for buys, amount + fee, with the fee recorded. Creates the buyer's token account if missing, paid by the buyer, so delivery never has to. Adds to the open glob's totals in `Launch` and creates the `Order`. Enforces the minimum order size. **Never rejected for timing.** **Previous-order fallback (5.1):** the client can put a `claim` for the caller's previous order in the same transaction, after `place_order` (which can record that order's glob first). One signature, and it is atomic. |
 | `record_glob(glob_id)` | anyone (normally the claim-keeper) | `advance()`. Requires `glob_id` to be the pending glob (`GlobStillOpen` if it is the open one). Creates its `Glob` account from `Launch.pending` (the payer fronts the rent), empties the pending slot, then `advance()` again in case the open glob had run past its close. Works even if someone pre-funded the account's address. |
 | `claim(order)` | **anyone** (normally the claim-keeper) | Requires the order's glob recorded. Pays the fill and refund (section 6.5) **only to `owner`'s own wallet and token account**. The program checks both. Closes the `Order` (rent to owner) and decrements `unclaimed_count`. If zero, closes the `Glob` (rent to the recorder). Several claims fit in one transaction. |
 | `graduate` | anyone | Requires status = Graduating. Creates the AMM pool by CPI with the real quote (minus pool-creation costs) and the computed pool base. Burns LP tokens. Burns any unneeded pool-reserve tokens. Sets status = Graduated. Outstanding claims keep working. |
 | `claim_vested` | creator | Nothing until `graduated_slot` + cliff, then linear over `vest_duration_slots` (10). Fails before graduation. |
+| `burn_allocation(amount)` | creator | Any phase. Burns `amount` (> 0, at most the allocation still in `vesting_vault`) from the vesting vault and lowers `creator_alloc` by it; the mint's supply drops by the same amount. The schedule then runs over the smaller allocation (10). Permanent. (v0.4) |
 | `sweep_fees` | anyone | Moves `fees_accrued` to `ops_account`. |
 
 **No `cancel_order`** (decided, D3). A cancel while the glob is open is a free option. Place early, watch the
@@ -728,6 +730,11 @@ close by slot 42 (~17 s), half by 66 (~26 s), three quarters by 107 (~43 s), and
 the next one with probability 1/60. A bot that waits to see the whole launch's demand before joining risks missing
 the batch. A fixed 75-slot window would have given it a known last safe slot.
 
+**Opening glob (v0.4, D24).** Min 150, then q = 1/60 per slot, max 400: about 208 slots on average (~83 s). A quarter
+close by slot 167 (~67 s), half by 191 (~76 s), three quarters by 232 (~93 s), and 1.5% run to the forced close at
+400 (~2 min 40 s). Max 400 is the program's limit: SlotHashes keeps 512 slots, and the margin past the forced close is
+what lets a late recorder still see every flip.
+
 **Cache.** `Launch.open_checked_to` remembers the slots already checked. Hashes never change, so each instruction only
 checks the slots that are new since the last one. The worst case, checking a whole 150-slot opening glob at once, costs
 about 113k compute units (measured in LiteSVM).
@@ -918,16 +925,22 @@ validators; name not decided):
 ---
 
 ## 10. Creator rules
-- `create_launch` creates the mint, metadata and launch. It cannot place an order.
-- The **opening glob** is at least `opening_glob_slots` long (default 25 slots, about 10 s, then a random close
-  averaging about 30 s; 7.1), so the creator's own
-  order in the same block has no edge. The launch is publicly visible and everyone can join the first glob at the same
-  price.
+- `create_launch` creates the mint, metadata and launch. It places no order itself, but the client may add the
+  creator's `place_order` to the same transaction (v0.4): that buy can only join the opening glob, at its price.
+- The **opening glob** is at least `opening_glob_slots` long (default 150 slots, about 60 s, then a random close with
+  q = 1/60 per slot, at most 400 slots, about 2 min 40 s; 7.1), so the creator's own order in the same block has no
+  edge. The launch is publicly visible and everyone can join the first glob at the same price.
 - Optional creator allocation of up to `max_creator_alloc_bps`. It sits in `vesting_vault`, shown publicly, and is
   **locked until graduation** (required by Lemma 3). Nothing unlocks until `graduated_slot + vest_cliff_slots`. From
   then it unlocks linearly and is fully vested `vest_duration_slots` later:
-  `vested = alloc · min(now − (graduated_slot + cliff), duration) / duration`. A zero duration means fully vested at the
-  cliff. Only the creator can claim, into their own token account.
+  `vested = alloc · min(now − (graduated_slot + cliff), duration) / duration`; claimable = vested − claimed, floored at
+  0. With an allocation the cliff is at least 3 days (648,000 slots, v0.4) and the duration is more than 0. Only the
+  creator can claim, into their own token account.
+- **Burning (v0.4).** The creator can burn part or all of the allocation still in the vault, at any time, in any phase
+  (`burn_allocation`), including all of it in the launch transaction. It lowers `alloc`, so the schedule runs over what
+  is left: after a burn that follows claims, nothing is claimable until the schedule catches up with what was already
+  claimed. Burned tokens leave the mint's supply, which the UI shows as "burned" (supply drop other than graduation's
+  own burn). Locking forever is not an option; burning is the clean version of it.
 - No creator fee on volume.
 
 ---
@@ -943,11 +956,11 @@ validators; name not decided):
 | **T5** | **Settlement griefing** | Someone refuses to settle, or spams to delay settlement. | Settlement is lazy, permissionless and constant-cost. Closing needs no crank. Forced close at max length needs no randomness. Every order closes a due glob itself, and that close always sticks (v0.3). Spamming `place_order` costs fees, rent and the minimum order size. |
 | **T6** | **Rent / account bloat** | One `Order` per order, plus one `Glob` per closed glob with undelivered orders. | Users pay their own `Order` rent and get it back at claim. The recorder fronts `Glob` rent and gets it back when the last order claims. `Launch` is a fixed size. Unclaimed orders keep only their owner's rent locked. Minimum order size stops dust orders. |
 | T7 | Throughput | Every `place_order` write-locks the launch account. That is the one serialization point, as in v0.2 (dropping the per-glob account removes an account, not the contention). Solana limits compute per writable account per block (about 12M CU), so one launch can take roughly 250 orders per block at ~45k CU each. | Same limit pump.fun has with its curve account. Measured in LiteSVM: ~45k CU for a normal order, ~55k when it also closes and records a glob, ~113k worst case (7.1). Still to measure: throughput under real concurrent load. |
-| T8 | Creator edge at launch | Creator sees the mint first. | Opening glob length (section 10). No create-and-buy. |
+| T8 | Creator edge at launch | Creator sees the mint first, and (v0.4) may put a buy in the launch transaction. | That buy can only join the opening glob, which lasts at least ~60 s with a random end (section 10), so everyone who joins it pays the same price. The creator gets certainty of being in it, not a better price. |
 | T9 | Admin / upgrade key | The program upgrade authority could change anything, including escrow handling. | Config admin can't touch funds or existing launches. Upgrade authority: multisig before mainnet, and consider freezing after an audit (decision D13). |
 | T10 | Rounding / overflow | Bugs here create or destroy value. | Floor every payout and round the curve in its own favor (Lemmas 1–2). Checked math. Bounds in 6.11. Property tests in deliverable 2. |
 | T11 | Limited price protection | A user can't cap the final price if a whale joins their glob **after** them. | **Partly mitigated.** The max/min price at placement (6.8) protects against entering a glob already past your limit. The optional band (6.7) bounds the whole glob's move. A full limit order checked at settlement stays out: eligibility would depend on the price, which depends on eligibility. A whale also pays the price they cause. |
-| T12 | Wash volume | Buying and selling in the same glob nets out. | Opposite sides from the same wallet in one glob are rejected. Other wallets can still do it, paying the fee. It is cosmetic only. |
+| T12 | Wash volume | Buying and selling in the same glob nets out at one price, so it moves nothing, but it can fake activity (order counts, wallet counts, gross volume). Same-wallet opposite sides in one glob are allowed again since v0.3 (14.7). | Cosmetic only: the price can't be moved and every leg pays the fee, so faking gross volume costs real money while faking counts is nearly free. **Headline stats use what can't be faked: SOL raised (net inflow) and the price chart;** order and wallet counts are secondary (UI, planned 2026-12-12). |
 | T13 | **Regulatory** | Launchpads that take public deposits draw regulatory attention in several jurisdictions. | Noted, not assessed. This spec offers no legal conclusions. Get advice before mainnet. |
 | **T14** | **Priority-fee race to land in an earlier glob** | Each coin has one writable launch account and one current glob account, and Solana limits writes per account per block (T7). On a hot launch more orders arrive than fit, and validators admit higher priority fees first. **Within a glob position is worthless, but across globs being earlier is worth the price step between this glob and the next.** So in a frenzy people will pay to land one glob earlier. No launchpad can remove the block limit. | Globber shrinks the prize: from "the cheapest price on the whole curve" (pump.fun) to "one glob's price step". **The optional band caps that step at β** (e.g. 10%), which caps what the race is worth. With the band off, the step is unbounded in a frenzy. |
 | T15 | Claim-keeper outage | Ooze Labs' keeper stops, so delivery stops. | Funds are never at risk, only delayed. `claim` is permissionless, so anyone or the UI can claim. A user's next order claims their previous one. |
@@ -971,7 +984,7 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D6 | Fee 0.5% both sides, to the ops account. |
 | D7 | Default slope 3×, allowed 1.5×–6×. |
 | D8 | Globs min 2 / max 6 slots, q = 1/2, no AMM `open_time` delay. Opening glob: see D19. |
-| D9 | Creator allocation cap 10%, locked until graduation, 30-day cliff, 90-day linear vest. |
+| D9 | Creator allocation cap ~~10%~~ **50% (v0.4, D25)**, locked until graduation; the creator sets the cliff (**at least 3 days, v0.4**) and the linear vest. The UI suggests 3 days, then 30. |
 | D10 | Token-2022 with metadata-pointer and metadata extensions only. |
 | D11 | ~~Stale glob tag: reject.~~ **Replaced in v0.3 by D20:** orders don't name a glob. |
 | D12 | Minimum order 0.001 SOL (sells: equivalent at the current price). |
@@ -981,11 +994,15 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D16 | Per-glob PDAs instead of a ring (still holds in v0.3: they now hold only closed results). |
 | D17 | **Price band:** launch parameter `band_bps`, **default off**, config bounds 2%–50% when on (6.7). |
 | D18 | **Automatic delivery:** Ooze Labs claim-keeper, plus claim-on-next-order and a manual fallback (5.1). The keeper stays invisible to users and unnamed (decided 2026-12-05). |
-| D19 | **Opening glob (v0.3):** min 25 slots, then q = 1/60 per slot, max 150. About 30 s on average, no known last safe slot. Later globs stay 2–6 slots. Both can change with feedback. |
+| D19 | **Opening glob (v0.3):** min 25 slots, then q = 1/60 per slot, max 150. About 30 s on average, no known last safe slot. Later globs stay 2–6 slots. Both can change with feedback. **Changed in v0.4 (D24).** |
 | D20 | **Orders never name a glob (v0.3):** they join whatever glob is open when they land. Results go through one pending slot in `Launch` into per-glob accounts. |
 | D21 | **Nonce-keyed orders;** several orders per user per glob, either side, are allowed (David, 2026-12-05). |
 | D22 | **Limit and deadline on by default** in every client (5.2). The deadline is a slot enforced on-chain. |
 | D23 | **Keeper alert** when a closed glob stays unrecorded or the open glob overruns, more than 10 slots. |
+| D24 | **Opening glob (v0.4):** at least 150 slots (~60 s), then q = 1/60 per slot, max 400 (~2 min 40 s; 3 min would need more than 400 and thin the SlotHashes margin, 7.1). It still opens at creation (David, 2026-12-12). |
+| D25 | **Creator allocation up to 50%**, a config value (the program allows up to 50%). |
+| D27 | **Graduation target at least 7 SOL**, a program constant (`MIN_GRADUATION_TARGET`). UI default 20 SOL. Older launches under 7 SOL are flagged HIGH RISK in the UI. |
+| D26 | **Minimum lock: nothing unlocks until 3 days after graduation** (648,000 slots, program constant). **Creator burns** of the locked allocation, any time (`burn_allocation`). **Optional creator buy** in the launch transaction (client-side). |
 
 Small calls made while writing v0.2, open to override:
 - **The band floor is the mirror of the ceiling** (P0/(1+β), not P0·(1−β)). One step up then one step down returns
@@ -1174,7 +1191,7 @@ behind (Solana transactions are all-or-nothing). Both get explicit tests.
   longer writes a `Glob`, which saves an account but not contention.
 - **T14 is unchanged:** paying to land a glob earlier is still worth one glob's price step, and the band still caps it.
 
-### 14.8 Glob lengths (decided 2026-12-05)
+### 14.8 Glob lengths (decided 2026-12-05; the opening glob changed in v0.4, section 15)
 
 - **Opening glob: about 30 s.** The proposal said a fixed 75 slots. As approved: at least 25 slots, then a 1-in-60
   chance per slot, at most 150 (7.1, D19), so it averages about 30 s and nobody knows its last safe slot. The launch
@@ -1201,3 +1218,73 @@ behind (Solana transactions are all-or-nothing). Both get explicit tests.
 - Compute units per instruction (7.1, T7).
 - Account sizes the keeper relies on, and the v0.2 → v0.3 config migration (admin only).
 - Devnet: the same simulation as 14.1. Target: zero timing rejections.
+
+---
+
+## 15. v0.4 change log (approved by David 2026-12-12)
+
+### 15.1 Why
+- **The opening glob ran out empty.** On a test launch, the creator's first buy landed about 40 s after creation. The
+  30-second opening glob had already closed with no orders, so the first buy got a normal 1-second glob, the opposite
+  of what the opening glob is for. David chose a longer opening glob (still opening at creation) over starting it at
+  the first order.
+- **Creators wanted more room:** allocation up to 50%, a guaranteed lock, and a way to burn.
+
+### 15.2 What changed
+- **Config (devnet, `update_config`):** `opening_glob_slots` 150, `opening_max_slots` 400, `opening_close_threshold`
+  2^64/60, `max_creator_alloc_bps` 5000. No program change was needed for these.
+- **Curve multiple: 1.5×–16×, default 8× (David, 2026-12-12)**, close to pump.fun's ~14.7× for familiarity. The
+  simulation tool had been writing 60× into the devnet config since deliverable 5 (a mistake, never decided). What
+  sets concentration is the share of the raise: the first 10% of the raise buys 0.1·√M / (1 + 0.1·(√M − 1)) of the
+  curve's tokens, about 24% at 8× and 31% at 16× (versus about 46% at 60×). The UI shows it as a slider plus a box,
+  with the % rise from the first buy to graduation and that share. 1× is impossible: a flat curve would need an
+  infinite virtual reserve (Q0 = G / (√M − 1)).
+- **Program:**
+  - `create_launch` requires a cliff of at least `MIN_VEST_CLIFF_SLOTS` (648,000 slots) when there is an allocation
+    (new error `VestCliffTooShort`).
+  - New instruction `burn_allocation(amount)` (new error `BadBurnAmount`, event `AllocationBurned`).
+  - `claim_vested` floors claimable at 0, so a burn after claims can't make it fail with an overflow.
+  - Account sizes are unchanged (Launch 484, Config 121 bytes), so existing launches, the keeper and the UI keep working.
+    New error codes are appended, so the old ones keep their numbers.
+- **UI:** an optional "buy at launch" amount (the creator's `place_order` in the launch transaction, no limit or
+  deadline since it can only join the opening glob); the 3-day minimum lock; "burn my whole allocation at launch"; a
+  public allocation line on the coin page (locked, claimed, burned) and a BURN box for the creator.
+- **Time:** the lock is counted in slots. Slots target 400 ms but run a little slower, so 648,000 slots is 3 days or a
+  bit more, never less in practice.
+
+### 15.3 Tests
+- LiteSVM, 24 in total, all passing: the 21 from 14.9 (the vesting test now uses the 3-day cliff) plus
+  - a lock shorter than 3 days is refused; exactly 3 days, or no allocation, is accepted;
+  - burns before graduation and after claims: only the creator, never zero or more than what is left, supply drops by
+    the burned amount, the schedule runs over the rest, and everything adds up at full vesting;
+  - the opening glob with the new settings (min 150, max 400) closes exactly where the rule says.
+- Devnet (2026-12-12, program upgraded and config written): the UI's own transaction code created a launch with a 20%
+  allocation and a creator buy in one transaction (the buy joined glob 0); a short lock was refused; a quarter of the
+  allocation was burned during the curve; the opening glob closed at 160 slots; settle, claim, sell, graduation cap and
+  graduation worked; claiming during the lock was refused; the rest was burned after graduation.
+
+### 15.4 Graduation target: minimum 7 SOL (program), UI default 20 (2026-12-12)
+After graduation the Raydium pool holds about L = raise − 0.18 SOL. Constant product: a buy of x moves the price by
+(1 + x/L)² − 1, and doubling the price takes L·(√2 − 1).
+
+| Raise | Pool | 1 SOL buy moves the price | SOL to double the price |
+|---|---|---|---|
+| 1 | 0.82 | +393% | 0.34 |
+| 5 | 4.82 | +46% | 2.0 |
+| 10 | 9.82 | +21% | 4.1 |
+| 20 | 19.82 | +10% | 8.2 |
+| 85 (pump.fun) | 84.82 | +2% | 35 |
+
+| 7 (minimum) | 6.82 | +31% | 2.8 |
+
+- Below that, a few tenths of a SOL can double or crash a graduated coin: an easy pump-and-dump on followers. It is
+  the classic low-liquidity pump-and-dump, not something globs prevent: globs make ordering fair, not liquidity deep.
+  The damage is capped by what followers put in, and a small target also makes the curve itself thin before
+  graduation. **Enforced by the program:** `MIN_GRADUATION_TARGET` = 7 SOL (constant), error
+  `GraduationTargetTooSmall` (David, 2026-12-12). Launches made before this upgrade with smaller targets are flagged
+  in the UI in red: "HIGH RISK · LOW LIQUIDITY".
+- Default 20 SOL: lively (a 1 SOL buy moves the price ~10%) but reachable for a new venue. pump.fun graduates at ~85 SOL
+  and only ~0.2–2% of its coins reach it (2026 reports).
+- The UI shows the raise as a slider (7–200) plus a box (any amount), with a label (WILD under 10, LIVELY under 30,
+  STEADY under 85, DEEP from 85) and a live line: what a 1 SOL buy does after graduation and what doubling costs.
+

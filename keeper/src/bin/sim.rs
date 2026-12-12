@@ -14,6 +14,7 @@
 //!            [--slippage-bps B]   (default limit price: expected glob price +/- B; default 2500)
 //!            [--deadline-slots D] (default deadline: the slot read + D; default 150)
 //!            [--allow-devnet]
+//!            [--config-only]      (write the config below, then stop: no launch, no trading)
 //!
 //! Like a real client (SPEC 14.4), every order carries a limit price and a deadline, never names a glob,
 //! and passes the pending glob's account so it can record it if the keeper hasn't yet.
@@ -107,12 +108,12 @@ struct Rec {
     joined: Option<u64>,
 }
 
-const ERROR_NAMES: [&str; 26] = [
+const ERROR_NAMES: [&str; 29] = [
     "NotUpgradeAuthority", "BadConfig", "BadLaunchParams", "MetadataTooLong", "NotCurvePhase", "StaleGlob",
     "PrevGlobRequired", "OrderTooSmall", "SideMismatch", "LimitExceeded", "GlobStillOpen", "GlobNotSettled",
     "WrongGlob", "BadSlotHashes", "Overflow", "MathError", "VaultShort", "NothingToSweep", "NotGraduating",
     "NotGraduated", "BadAmmAccount", "AmmCreateDisabled", "RaiseTooSmall", "NothingVested", "DeadlinePassed",
-    "BadSystemProgram",
+    "BadSystemProgram", "VestCliffTooShort", "BadBurnAmount", "GraduationTargetTooSmall",
 ];
 
 /// Program error name from an RPC error string ("custom program error: 0x1775") or a
@@ -242,22 +243,23 @@ fn main() {
     std::fs::create_dir_all(&state).unwrap();
     let raydium = raydium_for(devnet);
 
-    // ── config (v0.3: the opening glob is min 25 slots, then q = 1/60 per slot, max 150; SPEC 14.8) ──
+    // ── config (v0.4: the opening glob is min 150 slots (~60 s), then q = 1/60 per slot, max 400 (~2 min 40 s);
+    //    creator allocation up to 50%; SPEC 14.8) ──
     let config_pda = pda(&[b"config"]);
     let params = |ops: Pubkey| ConfigParams {
         ops,
         fee_bps: 50,
         min_multiple_bps: 15_000,
-        max_multiple_bps: 600_000,
+        max_multiple_bps: 160_000, // 16x (David, 2026-12-12; was 600_000 = 60x by mistake before that)
         glob_min_slots: 2,
         glob_max_slots: 6,
         close_threshold: 1 << 63,
-        opening_glob_slots: 25,
+        opening_glob_slots: 150,
         min_order_quote: SOL / 100,
-        max_creator_alloc_bps: 1_000,
+        max_creator_alloc_bps: 5_000,
         min_band_bps: 200,
         max_band_bps: 5_000,
-        opening_max_slots: 150,
+        opening_max_slots: 400,
         opening_close_threshold: u64::MAX / 60,
     };
     let ops = match rpc.get_account(&config_pda) {
@@ -279,6 +281,11 @@ fn main() {
         }
     };
 
+    if args.iter().any(|a| a == "--config-only") {
+        println!("config written (ops account {ops}); --config-only, stopping here");
+        return;
+    }
+
     // ── wallets ──
     let users: Vec<Keypair> = (0..n_users).map(|i| load_or_create(&format!("{state}/user-{i:02}.json"))).collect();
     for chunk in users.chunks(10) {
@@ -295,7 +302,7 @@ fn main() {
     }
     println!("{n_users} wallets funded to {} SOL each (keys in {state})", fund as f64 / 1e9);
 
-    // ── launch: 1B supply, 3x curve, 5% creator allocation (cliff 20 slots, then 100 slots linear) ──
+    // ── launch: 1B supply, 3x curve, 5% creator allocation (the minimum 3-day cliff, then 100 slots linear) ──
     let mint_kp = Keypair::new();
     let mint = mint_kp.pubkey();
     let launch = launch_pda(&mint);
@@ -307,7 +314,7 @@ fn main() {
         graduation_target: target,
         price_multiple_bps: 30_000,
         creator_alloc_bps: 500,
-        vest_cliff_slots: 20,
+        vest_cliff_slots: MIN_VEST_CLIFF_SLOTS,
         vest_duration_slots: 100,
         band_bps: 0,
     };
@@ -315,6 +322,10 @@ fn main() {
     std::fs::write(format!("{state}/last-launch.txt"), format!("mint {mint}\nlaunch {launch}\n")).unwrap();
     let l0 = parse_launch_full(&rpc.get_account(&launch).unwrap().data);
     println!("launch {launch} (mint {mint}); target {} SOL", target as f64 / 1e9);
+    // Burn half the creator allocation during the curve (v0.4 burn_allocation).
+    let burned = l0.creator_alloc / 2;
+    send(&rpc, &wallet, &[ix_burn_allocation(&wallet.pubkey(), &launch, &mint, burned)], &[]).expect("burn_allocation");
+    let alloc_left = l0.creator_alloc - burned;
 
     // ── trading ──
     let started = Instant::now();
@@ -574,13 +585,20 @@ fn main() {
     send(&rpc, &wallet, &[ix_sweep(&launch, &ops)], &[]).expect("sweep_fees");
     check(rpc.get_balance(&ops).unwrap() == ops0 + fee_expected && rent_free(&rpc, &fv) == 0, format!("sweep moved {fee_expected} lamports to ops"));
 
-    // Creator vesting: fully vested at graduated_slot + 20 + 100.
-    let end = lg.graduated_slot + 20 + 100;
-    while rpc.get_slot().unwrap() <= end {
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    send(&rpc, &wallet, &[ix_claim_vested(&wallet.pubkey(), &launch, &mint)], &[]).expect("claim_vested");
-    check(token_amount(&rpc, &ata(&wallet.pubkey(), &TOKEN_2022, &mint)) == l0.creator_alloc, format!("creator claimed the full {} allocation", l0.creator_alloc));
+    // Creator allocation: half was burned at the start; the rest stays locked for the 3-day cliff
+    // (claiming it can't be shown in a sim run; the LiteSVM tests cover the schedule).
+    let vv = pda(&[b"vesting_vault", launch.as_ref()]);
+    let claim = rpc.send_and_confirm_transaction(&Transaction::new_signed_with_payer(
+        &[ix_claim_vested(&wallet.pubkey(), &launch, &mint)],
+        Some(&wallet.pubkey()),
+        &[&wallet],
+        rpc.get_latest_blockhash().unwrap(),
+    ));
+    let refused = claim.as_ref().err().map(|e| error_name(&format!("{e:?}")) == "NothingVested").unwrap_or(false);
+    check(
+        token_amount(&rpc, &vv) == alloc_left && lg.creator_alloc == alloc_left && refused,
+        format!("{burned} allocation burned; the other {alloc_left} is locked (claim refused in the cliff)"),
+    );
 
     println!(
         "summary: {} wallets, {} globs with orders, {landed} orders ({} sell orders), raise {:.3} SOL -> pool {:.3} SOL + {:.1}M tokens, {} tokens burned",

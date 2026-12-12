@@ -28,7 +28,12 @@ impl Run {
     }
 
     fn with_vesting(cfg: Cfg, target: u64, band: u16, alloc_bps: u16, cliff: u64, duration: u64) -> Run {
+        Self::with_supply(cfg, target, band, alloc_bps, cliff, duration, 1_000_000_000 * 1_000_000)
+    }
+
+    fn with_supply(cfg: Cfg, target: u64, band: u16, alloc_bps: u16, cliff: u64, duration: u64, supply: u64) -> Run {
         let mut env = Env::new(cfg, 8);
+        env.supply = supply;
         env.create_launch_vesting(target, band, alloc_bps, cliff, duration).unwrap();
         let l = env.launch_acc();
         let m = Model {
@@ -356,6 +361,56 @@ fn full_launch_vault_invariants() {
     println!("sold {amount} tokens on Raydium for {got} lamports");
 }
 
+/// Supply is the creator's choice (1 token to 1 trillion tokens; 6 decimals). Both extremes run a random launch to
+/// graduation with the vault invariants checked after every transaction, then sell into the Raydium pool.
+#[test]
+fn supply_extremes_launch_to_graduation() {
+    for (name, supply) in [("1 token", 1_000_000u64), ("1 trillion tokens", 1_000_000_000_000 * 1_000_000)] {
+        let mut r = Run::with_supply(Cfg::default(), 10 * SOL, 0, 1_000, CLIFF, 1_000, supply);
+        let mut rng = Rng(0x2545f4914f6cdd1d);
+        let mut rounds = 0;
+        r.env.goto(r.open_slot() + 1);
+        while r.env.launch_acc().status == 0 {
+            rounds += 1;
+            assert!(rounds < 3_000, "{name}: never graduated");
+            r.env.goto(r.env.slot() + rng.range(1, 4));
+            let user = rng.range(0, 6) as usize;
+            let held = r.holdings.get(&user).copied().unwrap_or(0);
+            let res = if held > 1 && rng.next() % 3 == 0 {
+                r.place(user, false, rng.range(held / 10 + 1, held), None)
+            } else {
+                r.place(user, true, rng.range(SOL / 100, SOL), None)
+            };
+            match res {
+                Ok(_) => {}
+                Err(e) if e.contains("NotCurvePhase") || e.contains("OrderTooSmall") => {}
+                Err(e) => panic!("{name}: unexpected: {e}"),
+            }
+            if rng.next() % 2 == 0 {
+                r.env.goto(r.env.slot() + 3);
+                r.flush();
+                r.claim_all();
+            }
+        }
+        r.env.goto(r.env.slot() + 3);
+        r.flush();
+        r.claim_all();
+        let l = r.env.launch_acc();
+        assert_eq!(l.curve_quote, l.graduation_quote, "{name}: graduation lands exactly on the target");
+        r.graduate();
+        assert_eq!(r.env.rent_free(&r.env.quote_vault()), r.m.quote_dust);
+        r.env.add_seconds(5);
+        let seller = (0..7).max_by_key(|u| r.holdings.get(u).copied().unwrap_or(0)).unwrap();
+        let amount = r.holdings[&seller] / 10;
+        let u = r.env.users[seller].insecure_clone();
+        let got = r.env.raydium_sell(&u, amount).unwrap();
+        let g = r.env.launch_acc();
+        println!("{name}: graduated after {rounds} rounds; pool {} lamports + {} units; sold {amount} units for {got} lamports; dust {}",
+            g.pool_quote_in, g.pool_base_in, r.m.quote_dust);
+        assert!(got > 0);
+    }
+}
+
 // ───────────── SPEC 14.9: orders never go stale ─────────────
 
 #[test]
@@ -601,8 +656,8 @@ fn graduate_only_when_graduating() {
 
 #[test]
 fn creator_vesting_after_graduation() {
-    // 10% creator allocation, cliff 100 slots, then linear over 1000 slots (SPEC 10).
-    let mut r = Run::with_vesting(Cfg::default(), 10 * SOL, 0, 1_000, 100, 1_000);
+    // 10% creator allocation, the minimum 3-day cliff, then linear over 1000 slots (SPEC 10).
+    let mut r = Run::with_vesting(Cfg::default(), 10 * SOL, 0, 1_000, CLIFF, 1_000);
     let creator = r.env.creator.insecure_clone();
     let alloc = r.env.launch_acc().creator_alloc;
     assert_eq!(alloc, 100_000_000 * 1_000_000);
@@ -619,11 +674,11 @@ fn creator_vesting_after_graduation() {
     let gs = r.env.launch_acc().graduated_slot;
     let ata = r.env.ata(&creator.pubkey());
 
-    r.env.goto(gs + 50); // inside the cliff
+    r.env.goto(gs + CLIFF - 1); // last slot of the cliff
     let ix = r.env.ix_claim_vested(&creator.pubkey());
     assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NothingVested"));
 
-    r.env.goto(gs + 100 + 250); // a quarter of the way through
+    r.env.goto(gs + CLIFF + 250); // a quarter of the way through
     let ix = r.env.ix_claim_vested(&creator.pubkey());
     r.env.send(&[ix], &[&creator]).unwrap();
     assert_eq!(r.env.token_balance(&ata), alloc / 4);
@@ -634,7 +689,7 @@ fn creator_vesting_after_graduation() {
     ix.accounts[4].pubkey = r.env.ata(&stranger.pubkey());
     assert!(r.env.send(&[ix], &[&stranger]).is_err());
 
-    r.env.goto(gs + 100 + 1_000 + 7); // fully vested
+    r.env.goto(gs + CLIFF + 1_000 + 7); // fully vested
     let ix = r.env.ix_claim_vested(&creator.pubkey());
     r.env.send(&[ix], &[&creator]).unwrap();
     assert_eq!(r.env.token_balance(&ata), alloc);
@@ -642,6 +697,96 @@ fn creator_vesting_after_graduation() {
     assert_eq!(r.env.launch_acc().creator_claimed, alloc);
     let ix = r.env.ix_claim_vested(&creator.pubkey());
     assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NothingVested"));
+    r.claim_all();
+}
+
+/// The minimum cliff on a creator allocation: 3 days of ~400 ms slots (SPEC 10).
+const CLIFF: u64 = 648_000;
+
+#[test]
+fn graduation_target_minimum_is_7_sol() {
+    let mut env = Env::new(Cfg::default(), 2);
+    let err = env.create_launch(7 * SOL - 1, 0).unwrap_err();
+    assert!(err.contains("GraduationTargetTooSmall"), "{err}");
+    let err = env.create_launch(SOL, 0).unwrap_err();
+    assert!(err.contains("GraduationTargetTooSmall"), "{err}");
+    env.create_launch(7 * SOL, 0).unwrap();
+}
+
+#[test]
+fn creator_allocation_needs_a_three_day_cliff() {
+    let mut env = Env::new(Cfg::default(), 2);
+    let err = env.create_launch_vesting(10 * SOL, 0, 1_000, CLIFF - 1, 1_000).unwrap_err();
+    assert!(err.contains("VestCliffTooShort"), "{err}");
+    env.create_launch_vesting(10 * SOL, 0, 1_000, CLIFF, 1_000).unwrap();
+    // No allocation: no cliff needed.
+    env.create_launch_vesting(10 * SOL, 0, 0, 0, 0).unwrap();
+}
+
+#[test]
+fn creator_burns_allocation_before_and_after_claims() {
+    let mut r = Run::with_vesting(Cfg::default(), 10 * SOL, 0, 1_000, CLIFF, 1_000);
+    let creator = r.env.creator.insecure_clone();
+    let alloc = r.env.launch_acc().creator_alloc;
+    let supply = r.env.mint_supply();
+
+    // Nobody else can burn it, and zero or more than the allocation is refused.
+    let stranger = r.env.users[3].insecure_clone();
+    let ix = r.env.ix_burn_allocation(&stranger.pubkey(), 1);
+    assert!(r.env.send(&[ix], &[&stranger]).is_err());
+    for bad in [0, alloc + 1] {
+        let ix = r.env.ix_burn_allocation(&creator.pubkey(), bad);
+        assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("BadBurnAmount"));
+    }
+
+    // Before graduation, during the curve: burn 40%. Trading is untouched.
+    let burn1 = alloc / 10 * 4;
+    let ix = r.env.ix_burn_allocation(&creator.pubkey(), burn1);
+    r.env.send(&[ix], &[&creator]).unwrap();
+    assert_eq!(r.env.launch_acc().creator_alloc, alloc - burn1);
+    assert_eq!(r.env.token_balance(&r.env.vesting_vault()), alloc - burn1);
+    assert_eq!(r.env.mint_supply(), supply - burn1);
+
+    let open = r.open_slot();
+    r.env.goto(open + 1);
+    r.place(0, true, 15 * SOL, None).unwrap();
+    r.env.goto(open + 30);
+    r.settle().unwrap();
+    r.graduate();
+    let gs = r.env.launch_acc().graduated_slot;
+    let ata = r.env.ata(&creator.pubkey());
+    let left = alloc - burn1;
+
+    // Half vested: claim it.
+    r.env.goto(gs + CLIFF + 500);
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    r.env.send(&[ix], &[&creator]).unwrap();
+    assert_eq!(r.env.token_balance(&ata), left / 2);
+
+    // Burn half of what is still locked (a quarter of `left`). The schedule now runs over 3/4 of `left`,
+    // so at 50% the vested amount (3/8 of `left`) is below what was claimed (1/2): nothing to claim yet.
+    let burn2 = left / 4;
+    let ix = r.env.ix_burn_allocation(&creator.pubkey(), burn2);
+    r.env.send(&[ix], &[&creator]).unwrap();
+    // A burn larger than what is left in the vault is refused.
+    let ix = r.env.ix_burn_allocation(&creator.pubkey(), left / 4 + 1);
+    assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("BadBurnAmount"));
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("NothingVested"));
+
+    // Fully vested: the rest comes out, and everything adds up.
+    r.env.goto(gs + CLIFF + 1_000 + 1);
+    let ix = r.env.ix_claim_vested(&creator.pubkey());
+    r.env.send(&[ix], &[&creator]).unwrap();
+    assert_eq!(r.env.token_balance(&ata), alloc - burn1 - burn2);
+    assert_eq!(r.env.token_balance(&r.env.vesting_vault()), 0);
+    let l = r.env.launch_acc();
+    assert_eq!(l.creator_alloc, alloc - burn1 - burn2);
+    assert_eq!(l.creator_claimed, l.creator_alloc);
+    assert_eq!(r.env.mint_supply(), supply - burn1 - burn2 - l.burned_at_graduation);
+    // Nothing left to burn.
+    let ix = r.env.ix_burn_allocation(&creator.pubkey(), 1);
+    assert!(r.env.send(&[ix], &[&creator]).unwrap_err().contains("BadBurnAmount"));
     r.claim_all();
 }
 
@@ -691,24 +836,36 @@ fn expected_close(launch: &Address, glob_id: u64, open: u64, min: u64, max: u64,
 
 #[test]
 fn random_opening_glob_close_rule_matches_spec() {
-    // SPEC 14.8: min 25, then a per-slot flip with q = 1/60, max 150. Nobody knows the last safe slot.
+    // SPEC 14.8 (v0.3): min 25, then a per-slot flip with q = 1/60, max 150. Nobody knows the last safe slot.
+    opening_glob_rule(25, 150);
+}
+
+#[test]
+fn one_minute_opening_glob_close_rule() {
+    // v0.4 devnet settings: at least 150 slots (~60 s), then q = 1/60 per slot, forced close at 400 (~2 min 40 s).
+    opening_glob_rule(150, 400);
+}
+
+fn opening_glob_rule(min: u16, max: u16) {
     let threshold = u64::MAX / 60;
-    let cfg = Cfg { opening_threshold: threshold, ..Cfg::default() };
+    let cfg = Cfg { opening_threshold: threshold, opening_glob_slots: min, opening_max_slots: max, ..Cfg::default() };
+    let (min, max) = (min as u64, max as u64);
     let mut r = Run::new(cfg, 85 * SOL, 0);
     let open = r.open_slot();
     let launch = r.env.launch;
-    let expected = expected_close(&launch, 0, open, 25, 150, threshold);
-    println!("opening glob closes at open + {}", expected - open);
+    let expected = expected_close(&launch, 0, open, min, max, threshold);
+    println!("opening glob (min {min}, max {max}) closes at open + {}", expected - open);
+    assert!(expected >= open + min - 1 && expected <= open + max - 1);
     // Orders at several slots before the close all join glob 0 (and advance the scan cache).
     let mut user = 0;
-    for now in [open + 1, open + 24, (open + 24 + expected) / 2, expected] {
-        if now > open + 24 || now == open + 1 {
+    for now in [open + 1, open + min - 1, (open + min - 1 + expected) / 2, expected] {
+        if now > open + min - 1 || now == open + 1 {
             r.env.goto(now);
             assert_eq!(r.place(user % 7, true, SOL, None).unwrap(), 0, "still glob 0 at open + {}", now - open);
             user += 1;
         }
     }
-    assert!(r.env.launch_acc().open_checked_to > open + 24 || expected <= open + 25);
+    assert!(r.env.launch_acc().open_checked_to > open + min - 1 || expected <= open + min);
     r.env.goto(expected);
     assert!(r.settle().unwrap_err().contains("GlobStillOpen"), "closed too early");
     r.env.goto(expected + 1);

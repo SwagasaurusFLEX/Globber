@@ -54,6 +54,12 @@ pub enum GlobberError {
     DeadlinePassed,
     #[msg("Wrong system program")]
     BadSystemProgram,
+    #[msg("Creator allocation must stay locked at least 3 days after graduation")]
+    VestCliffTooShort,
+    #[msg("Burn amount is zero or more than the locked allocation")]
+    BadBurnAmount,
+    #[msg("Graduation target must be at least 7 SOL")]
+    GraduationTargetTooSmall,
 }
 
 impl From<globber_math::MathError> for GlobberError {

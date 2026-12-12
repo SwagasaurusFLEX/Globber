@@ -193,7 +193,8 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
     require!(args.band_bps == 0 || (args.band_bps >= cfg.min_band_bps && args.band_bps <= cfg.max_band_bps), GlobberError::BadLaunchParams);
     require!(args.creator_alloc_bps <= cfg.max_creator_alloc_bps, GlobberError::BadLaunchParams);
     require!(args.creator_alloc_bps == 0 || args.vest_duration_slots > 0, GlobberError::BadLaunchParams);
-    require!(args.graduation_target > 0, GlobberError::BadLaunchParams);
+    require!(args.creator_alloc_bps == 0 || args.vest_cliff_slots >= MIN_VEST_CLIFF_SLOTS, GlobberError::VestCliffTooShort);
+    require!(args.graduation_target >= MIN_GRADUATION_TARGET, GlobberError::GraduationTargetTooSmall);
 
     let creator_alloc = (args.total_supply as u128 * args.creator_alloc_bps as u128 / BPS as u128) as u64;
     let d = derive_launch(LaunchInput {

@@ -477,6 +477,20 @@ pub fn ix_claim_vested(creator: &Pubkey, launch: &Pubkey, mint: &Pubkey) -> Inst
     ])
 }
 
+/// Minimum cliff on a creator allocation (program constant, v0.4): 3 days of ~400 ms slots.
+pub const MIN_VEST_CLIFF_SLOTS: u64 = 3 * 216_000;
+
+/// Creator: permanently burn `amount` of the creator allocation still in the vesting vault (v0.4).
+pub fn ix_burn_allocation(creator: &Pubkey, launch: &Pubkey, mint: &Pubkey, amount: u64) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID, &Enc::new("burn_allocation").u64(amount).0, vec![
+        AccountMeta::new_readonly(*creator, true),
+        AccountMeta::new(*launch, false),
+        AccountMeta::new(*mint, false),
+        AccountMeta::new(pda(&[b"vesting_vault", launch.as_ref()]), false),
+        AccountMeta::new_readonly(TOKEN_2022, false),
+    ])
+}
+
 /// Every Launch field the keeper and the simulation use (v0.3 layout, SPEC 14.3).
 #[derive(Debug, Clone)]
 pub struct LaunchFull {

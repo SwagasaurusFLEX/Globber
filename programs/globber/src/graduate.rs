@@ -335,7 +335,9 @@ pub fn claim_vested(ctx: Context<ClaimVested>) -> Result<()> {
     let now = Clock::get()?.slot;
     let l = &a.launch;
     let vested = vested_amount(l.creator_alloc, l.graduated_slot, l.vest_cliff_slots, l.vest_duration_slots, now);
-    let claimable = vested.checked_sub(l.creator_claimed).ok_or(GlobberError::Overflow)?;
+    // After a burn (burn_allocation lowers creator_alloc), the vested amount can sit below what was
+    // already claimed for a while: nothing is claimable until the schedule catches up.
+    let claimable = vested.saturating_sub(l.creator_claimed);
     require!(claimable > 0, GlobberError::NothingVested);
     let mint_key = l.mint;
     let seeds: &[&[u8]] = &[LAUNCH_SEED, mint_key.as_ref(), &[l.bump]];
@@ -354,5 +356,49 @@ pub fn claim_vested(ctx: Context<ClaimVested>) -> Result<()> {
         DECIMALS,
     )?;
     a.launch.creator_claimed = vested;
+    Ok(())
+}
+
+// ───────────────────────────── burn_allocation ─────────────────────────────
+
+#[event]
+pub struct AllocationBurned {
+    pub launch: Pubkey,
+    pub amount: u64,
+    /// Allocation left (claimed + still locked) after this burn.
+    pub creator_alloc: u64,
+}
+
+#[derive(Accounts)]
+pub struct BurnAllocation<'info> {
+    pub creator: Signer<'info>,
+    #[account(mut, seeds = [LAUNCH_SEED, launch.mint.as_ref()], bump = launch.bump, has_one = creator)]
+    pub launch: Box<Account<'info, Launch>>,
+    #[account(mut, address = launch.mint)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(mut, seeds = [VESTING_VAULT_SEED, launch.key().as_ref()], bump)]
+    pub vesting_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token2022>,
+}
+
+/// Creator: permanently burn `amount` of the creator allocation that is still in the vesting vault
+/// (locked or vested-but-unclaimed). Any phase. Lowers the allocation, so the vesting schedule now
+/// runs over what is left; the mint's supply drops by `amount`.
+pub fn burn_allocation(ctx: Context<BurnAllocation>, amount: u64) -> Result<()> {
+    let a = &mut *ctx.accounts;
+    let left = a.launch.creator_alloc.checked_sub(a.launch.creator_claimed).ok_or(GlobberError::Overflow)?;
+    require!(amount > 0 && amount <= left, GlobberError::BadBurnAmount);
+    let mint_key = a.launch.mint;
+    let seeds: &[&[u8]] = &[LAUNCH_SEED, mint_key.as_ref(), &[a.launch.bump]];
+    token_2022::burn(
+        CpiContext::new_with_signer(
+            a.token_program.key(),
+            token_2022::Burn { mint: a.mint.to_account_info(), from: a.vesting_vault.to_account_info(), authority: a.launch.to_account_info() },
+            &[seeds],
+        ),
+        amount,
+    )?;
+    a.launch.creator_alloc -= amount;
+    emit!(AllocationBurned { launch: a.launch.key(), amount, creator_alloc: a.launch.creator_alloc });
     Ok(())
 }

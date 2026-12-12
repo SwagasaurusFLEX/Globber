@@ -279,6 +279,8 @@ pub struct Env {
     pub users: Vec<Keypair>,
     pub mint: Address,
     pub launch: Address,
+    /// Total supply in base units (6 decimals) for the next create_launch. Default 1B tokens.
+    pub supply: u64,
 }
 
 pub enum Side {
@@ -327,7 +329,7 @@ impl Env {
             svm.airdrop(&u.pubkey(), 10_000 * SOL).unwrap();
         }
         let ops = Keypair::new().pubkey();
-        let mut env = Env { svm, admin, ops, creator, users, mint: Address::default(), launch: Address::default() };
+        let mut env = Env { svm, admin, ops, creator, users, mint: Address::default(), launch: Address::default(), supply: 1_000_000_000 * 1_000_000 };
         env.goto(1_000);
         if init_config {
             let ix = env.ix_initialize_config(&cfg);
@@ -447,7 +449,7 @@ impl Env {
         self.launch = pda(&[b"launch", self.mint.as_ref()]);
         let data = Enc(disc("create_launch"))
             .str("Glob Test").str("GLOB").str("https://example.com/glob.json")
-            .u64(1_000_000_000 * 1_000_000).u64(target).u32(30_000).u16(alloc_bps).u64(cliff).u64(duration).u16(band_bps).0;
+            .u64(self.supply).u64(target).u32(30_000).u16(alloc_bps).u64(cliff).u64(duration).u16(band_bps).0;
         let ix = Instruction::new_with_bytes(program_id(), &data, vec![
             AccountMeta::new(self.creator.pubkey(), true),
             AccountMeta::new_readonly(self.config(), false),
@@ -552,6 +554,16 @@ impl Env {
             AccountMeta::new_readonly(system_program(), false),
             AccountMeta::new_readonly(rent_sysvar(), false),
             AccountMeta::new_readonly(cpmm(), false),
+        ])
+    }
+
+    pub fn ix_burn_allocation(&self, creator: &Address, amount: u64) -> Instruction {
+        Instruction::new_with_bytes(program_id(), &Enc(disc("burn_allocation")).u64(amount).0, vec![
+            AccountMeta::new_readonly(*creator, true),
+            AccountMeta::new(self.launch, false),
+            AccountMeta::new(self.mint, false),
+            AccountMeta::new(self.vesting_vault(), false),
+            AccountMeta::new_readonly(token_2022(), false),
         ])
     }
 

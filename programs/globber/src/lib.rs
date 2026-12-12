@@ -2,7 +2,7 @@
 //! ("globs"). Same glob, same price. See SPEC.md.
 //!
 //! Instructions: config, create_launch, place_order, record_glob, claim, sweep_fees (deliverable 3, v0.3),
-//! graduate into Raydium CPMM and claim_vested (deliverable 4).
+//! graduate into Raydium CPMM, claim_vested (deliverable 4) and burn_allocation.
 
 use anchor_lang::prelude::*;
 
@@ -81,5 +81,10 @@ pub mod globber {
     /// Creator: claim the vested part of the creator allocation (SPEC 10).
     pub fn claim_vested(ctx: Context<ClaimVested>) -> Result<()> {
         graduate::claim_vested(ctx)
+    }
+
+    /// Creator: permanently burn part or all of the creator allocation still in the vesting vault.
+    pub fn burn_allocation(ctx: Context<BurnAllocation>, amount: u64) -> Result<()> {
+        graduate::burn_allocation(ctx, amount)
     }
 }

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GLOBBER · OOZE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=3ca42bd386">
+<script type="module" src="dist/app.js?v=e1e3b908eb"></script>
+</head>
+<body>
+<div class="scanlines"></div><div class="vignette"></div>
+<svg width="0" height="0" style="position:absolute"><filter id="goo"><feGaussianBlur in="SourceGraphic" stdDeviation="4" result="b"/><feColorMatrix in="b" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9"/></filter></svg>
+
+<nav>
+  <a class="logo" href="#/">GLOBBER<small>BY OOZE</small></a>
+  <div class="links">
+    <a href="#/" data-nav="home" class="active">LAUNCHES</a>
+    <a href="#/create" data-nav="create">CREATE</a>
+    <a href="#/how" data-nav="how">HOW IT WORKS</a>
+  </div>
+  <div class="spacer"></div>
+  <span class="net" id="net">DEVNET · CONNECTING…</span>
+  <button id="connect">CONNECT</button>
+</nav>
+<div class="warnbar hidden" id="warnbar"></div>
+
+<!-- HOME -->
+<div class="shell" id="v-home">
+  <div class="hero">
+    <div class="big">GLOBBER</div>
+    <div class="sub">FAIR LAUNCHES. EVERYONE IN THE GLOB GETS THE SAME PRICE.</div>
+    <div class="sub2">no snipers · no bundlers · no first-in-block advantage</div>
+  </div>
+  <div class="filters" id="filters"><a data-f="live" class="on">// LIVE</a><a data-f="new">// NEW</a><a data-f="soon">// ABOUT TO GRADUATE</a><a data-f="grad">// GRADUATED</a></div>
+  <div class="grid" id="grid"></div>
+  <div class="empty hidden" id="grid-empty"></div>
+</div>
+
+<!-- LAUNCH -->
+<div class="shell hidden" id="v-launch">
+  <div class="banner hidden" id="lp-banner"></div>
+  <div class="lp-head">
+    <div class="blob" id="lp-blob">?</div>
+    <div>
+      <div class="name" id="lp-name">…</div>
+      <div class="dim" style="font-size:12px">$<span id="lp-sym"></span> · creator <a id="lp-creator" target="_blank" rel="noopener"></a> · mint <a id="lp-mint" target="_blank" rel="noopener"></a> <a class="tag" id="lp-copy" style="margin-left:6px">COPY MINT</a></div>
+      <div class="fg" id="lp-desc" style="font-size:12px;margin-top:4px"></div>
+      <div class="risk-note hidden" id="lp-risk"><span class="tag r">HIGH RISK · LOW LIQUIDITY</span> This coin's graduation target is under 7 SOL, so its Raydium pool will be tiny: a few tenths of a SOL can double or crash the price.</div>
+    </div>
+    <div class="spacer" style="flex:1"></div>
+    <span class="tag live" id="lp-phase">…</span>
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">PRICE (SOL)</div><div class="v" id="t-price">–</div></div>
+    <div class="tile"><div class="k">MARKET CAP</div><div class="v" id="t-mcap">–</div></div>
+    <div class="tile"><div class="k">RAISED</div><div class="v" id="t-raised">–</div></div>
+    <div class="tile"><div class="k">GLOBS</div><div class="v" id="t-globs">–</div></div>
+    <div class="tile"><div class="k">CURVE SOLD</div><div class="v" id="t-sold">–</div></div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <div class="panel" style="margin-bottom:18px">
+        <div class="h">CLEARING PRICE PER GLOB</div>
+        <canvas id="chart"></canvas>
+        <div class="kv" style="margin-top:10px;border:0"><span class="k">GRADUATION → RAYDIUM</span><span id="grad-txt">–</span></div>
+        <div class="bar" style="height:12px;margin-top:4px"><i id="grad-bar"></i></div>
+        <div class="lp-actions" id="lp-actions"></div>
+      </div>
+      <div class="panel" style="margin-bottom:18px">
+        <div class="h">GLOBS</div>
+        <div class="globs" id="globs"></div>
+        <div class="open-glob">
+          <div class="goo"><b></b><b></b></div>
+          <div style="flex:1">
+            <div class="fg"><b style="color:var(--ooze)" id="og-title">–</b> · <span id="og-n">0</span> orders · <span id="og-buy">0</span> SOL in · <span id="og-sell">0</span> tokens out</div>
+            <div class="dim" id="og-msg"></div>
+          </div>
+          <span class="tag" id="og-age">–</span>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="h">MY ORDERS <a class="tag hidden" id="claim-all" style="margin-left:10px">CLAIM ALL</a></div>
+        <table><thead><tr><th>GLOB</th><th>SIDE</th><th>AMOUNT</th><th>CLEARED AT</th><th>RECEIVED</th><th>STATUS</th></tr></thead><tbody id="orders"></tbody></table>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel" style="position:sticky;top:20px">
+        <div class="seg"><a class="on" id="tab-b">BUY</a><a id="tab-s">SELL</a></div>
+        <label class="f" id="amt-label">YOU PAY (SOL)</label>
+        <input type="text" id="amt" value="0.5" inputmode="decimal" autocomplete="off">
+        <div class="hint" id="bal"></div>
+        <div class="quick" id="quick"></div>
+        <div style="margin-top:16px">
+          <div class="kv"><span class="k">EST. GLOB PRICE (AS IT STANDS)</span><span id="q-price">–</span></div>
+          <div class="kv"><span class="k" id="q-out-k">EST. YOU GET</span><span id="q-out">–</span></div>
+          <div class="kv"><span class="k" id="q-limit-k">MAX PRICE</span><span id="q-limit">–</span></div>
+          <div class="kv"><span class="k">SLIPPAGE</span><span><input type="text" id="slip" value="25" style="width:52px;padding:2px 6px;font-size:12px;text-align:right"> %</span></div>
+          <div class="kv"><span class="k">DEADLINE</span><span>150 slots · ~60 s</span></div>
+          <div class="kv"><span class="k">FEE</span><span id="q-fee">–</span></div>
+        </div>
+        <div class="err" id="q-err"></div>
+        <button class="big" id="place" style="margin-top:8px">PLACE BUY ORDER</button>
+        <div class="note">Your order joins the open glob. When it closes, everyone in it gets the <b>same price</b>. Then hit CLAIM (or let the keeper deliver). If the price would pass your limit when your order lands, the order is rejected and nothing is charged.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CREATE -->
+<div class="shell hidden" id="v-create">
+  <div class="create panel">
+    <div class="h">CREATE A LAUNCH</div>
+    <div class="two">
+      <div><label class="f">NAME</label><input type="text" id="c-name" placeholder="SLIME" maxlength="32"></div>
+      <div><label class="f">TICKER</label><input type="text" id="c-sym" placeholder="SLM" maxlength="10"></div>
+    </div>
+    <label class="f">IMAGE OR GIF</label>
+    <div class="drop" id="drop-img"><div class="pv" id="pv-img">+</div>
+      <div class="info"><b>DROP AN IMAGE OR GIF · OR CLICK</b><br>JPG · PNG · GIF · WEBP · max 15 MB<br>square, 1000×1000 recommended</div></div>
+    <input type="file" id="f-img" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
+    <div class="err" id="err-img"></div>
+    <label class="f">BANNER (OPTIONAL)</label>
+    <div class="drop" id="drop-ban" style="min-height:90px"><div class="info"><b>DROP A BANNER · OR CLICK</b><br>3:1 wide · JPG · PNG · GIF · WEBP · max 15 MB</div></div>
+    <input type="file" id="f-ban" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
+    <div class="err" id="err-ban"></div>
+    <label class="f">DESCRIPTION</label><input type="text" id="c-desc" placeholder="it oozes" maxlength="280">
+    <div class="two">
+      <div><label class="f">X / TWITTER (OPTIONAL)</label><input type="text" id="c-x" placeholder="https://x.com/..."></div>
+      <div><label class="f">TELEGRAM (OPTIONAL)</label><input type="text" id="c-tg" placeholder="https://t.me/..."></div>
+    </div>
+    <label class="f">WEBSITE (OPTIONAL)</label><input type="text" id="c-web" placeholder="https://...">
+    <label class="f">SUPPLY · <span id="c-supply-val">1B</span> TOKENS</label>
+    <input type="range" id="c-supply-slider" min="0" max="36" step="1" value="27">
+    <input type="text" id="c-supply" value="1,000,000,000" inputmode="numeric">
+    <div class="hint" id="c-supply-hint">any whole number from 1 to 1,000,000,000,000 · fixed forever · doesn't change the price in SOL, only how it's split</div>
+    <div class="two">
+      <div><label class="f">GRADUATION TARGET · <span id="c-target-val">20</span> SOL · <span id="c-target-vibe">LIVELY</span></label><input type="range" id="c-target-slider" min="7" max="200" step="1" value="20"><input type="text" id="c-target" value="20" inputmode="decimal"><div class="hint" id="c-target-hint">SOL raised before the coin moves to Raydium</div></div>
+      <div><label class="f">CURVE MULTIPLE · <span id="c-mult-val">8</span>×</label><input type="range" id="c-mult-slider" min="1.5" max="16" step="0.1" value="8"><input type="text" id="c-mult" value="8" inputmode="decimal"><div class="hint" id="c-mult-hint">the price rises 700% from the first buy to graduation</div></div>
+    </div>
+    <div class="two">
+      <div><label class="f">PRICE BAND PER GLOB (%)</label><input type="text" id="c-band" value="0" inputmode="decimal"><div class="hint" id="c-band-hint">the most the price can rise or fall in one glob · 0 = no cap</div></div>
+      <div><label class="f">CREATOR ALLOCATION (%)</label><input type="text" id="c-alloc" value="0" inputmode="decimal"><div class="hint" id="c-alloc-hint">vested, publicly visible</div></div>
+    </div>
+    <div id="c-vest-row">
+      <div class="two">
+        <div><label class="f">LOCK (DAYS)</label><input type="text" id="c-cliff" value="3" inputmode="decimal"><div class="hint">minimum 3 · starts at graduation · nothing unlocks during the lock</div></div>
+        <div><label class="f">VESTING · <span id="c-vest-val">30</span> DAYS</label><input type="range" id="c-vest" min="1" max="365" step="1" value="30"><div class="hint" id="c-vest-hint">after the lock, unlocks a little every slot</div></div>
+      </div>
+      <label class="check"><input type="checkbox" id="c-burn"> <span class="red">BURN MY WHOLE ALLOCATION AT LAUNCH</span> · permanent, shown on the coin page</label>
+      <label class="f">BURN AT LAUNCH · <span id="c-burn-val">0</span>% OF MY ALLOCATION</label><input type="range" id="c-burn-pct" min="0" max="100" step="1" value="0">
+      <div class="hint" id="c-burn-hint">0 = keep it all</div>
+    </div>
+    <label class="f">BUY AT LAUNCH (SOL, OPTIONAL)</label><input type="text" id="c-buy" value="0" inputmode="decimal">
+    <div class="hint" id="c-buy-hint">your buy goes into the opening glob in the same transaction · same price as everyone in that glob</div>
+    <div class="note">Name and ticker are permanent once launched (they're in the coin's on-chain metadata). <b>Devnet:</b> image, banner, description and links are kept in this browser only until we pick image hosting. The first glob stays open at least 60 s, then closes at a random slot (at most ~2 min 40 s), so everyone who shows up early gets the same price. Creating costs about 0.03 SOL in rent.</div>
+    <div class="err" id="err-create"></div>
+    <button class="big" id="launch-it" style="margin-top:10px">LAUNCH IT</button>
+  </div>
+</div>
+
+<!-- HOW -->
+<div class="shell hidden" id="v-how">
+  <div class="panel how" style="max-width:820px;margin:0 auto">
+    <div class="h">HOW GLOBBER WORKS</div>
+
+    <p>On most launchpads the fastest buyer gets the best price, so bots win. Globber collects orders into short batches called <b>globs</b>, and <b>everyone in a glob pays the same price</b>. Speed doesn't help.</p>
+    <p class="dim">This is a <b>frequent batch auction</b>, the design economists proposed to end the speed race in stock trading (Budish, Cramton &amp; Shim, <i>Quarterly Journal of Economics</i>, 2015). Stock exchanges already open each day with a batch auction for the same reason.</p>
+
+    <h3>A TRADE</h3>
+    <ul>
+      <li><b>Order.</b> Your SOL or tokens are held by the program and join the open glob.</li>
+      <li><b>Glob closes</b> after 1–2 seconds, at a random moment nobody can predict, so nobody can wait and peek.</li>
+      <li><b>One price</b> for everyone in it.</li>
+      <li><b>Claim</b> your tokens or SOL on the coin page.</li>
+    </ul>
+
+    <h3>THE FIRST GLOB</h3>
+    <p>Snipers strike the second a coin is created, so its first glob lasts <b>at least 60 seconds</b>, then ends at a random moment (at most ~2 min 40 s). A bot and a person who clicks 50 seconds later pay the same price.</p>
+
+    <h3>GRADUATION</h3>
+    <p>When the coin raises its SOL target, it moves to a Raydium pool with the LP burned, so liquidity can never be pulled. Buys past the target are refunded.</p>
+
+    <h3>CREATOR SETTINGS</h3>
+    <ul>
+      <li><b>Supply</b> (1 to 1 trillion): only how the coin is sliced, not what it's worth.</li>
+      <li><b>Graduation target</b> (at least 7 SOL, default 20): SOL raised before Raydium. Less SOL means wilder price swings after graduation; more means a steadier pool.</li>
+      <li><b>Curve multiple</b> (1.5×–16×, default 8×): how much the price rises from first buy to graduation. Steeper favors early buyers. Capped near pump.fun's ~15×.</li>
+      <li><b>Price band</b> (off, or 2–50%): the most the price can move in one glob. Extra demand is refunded.</li>
+      <li><b>Creator allocation</b> (up to 50%): locked until at least 3 days after graduation, then unlocks gradually. Can be burned anytime.</li>
+      <li><b>Buy at launch:</b> the creator's buy lands in the first glob, same price as everyone.</li>
+    </ul>
+
+    <h3>GOOD TO KNOW</h3>
+    <ul>
+      <li>Every order has a slippage limit and a deadline, so it never fills at a surprise price.</li>
+      <li>No cancels: they'd let people fake big orders and pull them at the last second.</li>
+      <li>Fee: 0.5% per buy or sell. Trust <b>SOL raised</b> and the <b>price chart</b>; order counts can be faked.</li>
+    </ul>
+
+    <p class="dim" style="font-size:12px;margin-top:24px">Devnet: test money only. Images and descriptions are saved only in the creator's browser for now.</p>
+    <p class="dim" style="font-size:12px">Program <a class="mono-addr" id="how-program" target="_blank" rel="noopener"></a> · devnet · <a id="rpc-change">RPC: <span id="rpc-url"></span> (change)</a></p>
+  </div>
+</div>
+
+<footer>GLOBBER · OOZE · FAIR LAUNCHES · DEVNET · NOT REAL MONEY</footer>
+<div class="toast" id="toast"></div>
+</body>
+</html>

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=VT323&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=a05a369841">
-<script type="module" src="dist/app.js?v=e1e3b908eb"></script>
+<script type="module" src="dist/app.js?v=bdd1073eca"></script>
 </head>
 <body>
 <div class="scanlines"></div><div class="vignette"></div>
@@ -22,7 +22,7 @@
     <a href="#/how" data-nav="how">HOW IT WORKS</a>
   </div>
   <div class="spacer"></div>
-  <span class="net" id="net">DEVNET · CONNECTING…</span>
+  <span class="net" id="net">CONNECTING…</span>
   <button id="connect">CONNECT</button>
 </nav>
 <div class="warnbar hidden" id="warnbar"></div>
@@ -158,7 +158,7 @@
     </div>
     <label class="f">BUY AT LAUNCH (SOL, OPTIONAL)</label><input type="text" id="c-buy" value="0" inputmode="decimal">
     <div class="hint" id="c-buy-hint">your buy goes into the opening glob in the same transaction · same price as everyone in that glob</div>
-    <div class="note">Name and ticker are permanent once launched (they're in the coin's on-chain metadata). <b>Devnet:</b> image, banner, description and links are kept in this browser only until we pick image hosting. The first glob stays open at least 60 s, then closes at a random slot (at most ~2 min 40 s), so everyone who shows up early gets the same price. Creating costs about 0.03 SOL in rent.</div>
+    <div class="note">Name and ticker are permanent once launched (they're in the coin's on-chain metadata). The first glob stays open at least 60 s, then closes at a random slot (at most ~2 min 40 s), so everyone who shows up early gets the same price. Creating costs about 0.03 SOL in rent.</div>
     <div class="err" id="err-create"></div>
     <button class="big" id="launch-it" style="margin-top:10px">LAUNCH IT</button>
   </div>
@@ -203,12 +203,11 @@
       <li>Fee: 0.5% per buy or sell. Trust <b>SOL raised</b> and the <b>price chart</b>; order counts can be faked.</li>
     </ul>
 
-    <p class="dim" style="font-size:12px;margin-top:24px">Devnet: test money only. Images and descriptions are saved only in the creator's browser for now.</p>
-    <p class="dim" style="font-size:12px">Program <a class="mono-addr" id="how-program" target="_blank" rel="noopener"></a> · devnet · <a id="rpc-change">RPC: <span id="rpc-url"></span> (change)</a></p>
+    <p class="dim" style="font-size:12px;margin-top:24px">Program <a class="mono-addr" id="how-program" target="_blank" rel="noopener"></a> · <a id="rpc-change">RPC: <span id="rpc-url"></span> (change)</a></p>
   </div>
 </div>
 
-<footer>GLOBBER · OOZE · FAIR LAUNCHES · DEVNET · NOT REAL MONEY</footer>
+<footer>GLOBBER · OOZE · FAIR LAUNCHES</footer>
 <div class="toast" id="toast"></div>
 </body>
 </html>

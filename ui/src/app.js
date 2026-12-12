@@ -878,10 +878,10 @@ async function boot() {
     cfg = ca && C.parseConfig(ca.data);
     if (!cfg) return warn("// Globber config not found on devnet");
   } catch (e) {
-    $("net").textContent = "DEVNET · OFFLINE";
+    $("net").textContent = "OFFLINE";
     return warn("// can't reach the RPC (" + (e.message || e) + ") · change it under HOW IT WORKS");
   }
-  $("net").textContent = "DEVNET · NOT REAL MONEY";
+  $("net").textContent = "LIVE";
   ready = true;
   // Reconnect silently to the last wallet (wallets that register later are handled in walletApi.register).
   const last = localStorage.getItem("globber:wallet");

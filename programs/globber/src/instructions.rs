@@ -197,9 +197,12 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
     require!(args.graduation_target >= MIN_GRADUATION_TARGET, GlobberError::GraduationTargetTooSmall);
 
     let creator_alloc = (args.total_supply as u128 * args.creator_alloc_bps as u128 / BPS as u128) as u64;
+    // The curve raises the pool target plus the graduation cut (SPEC 15.6).
+    let raise_target = u64::try_from(args.graduation_target as u128 * (10_000 + GRADUATION_CUT_BPS) as u128 / 10_000)
+        .map_err(|_| GlobberError::Overflow)?;
     let d = derive_launch(LaunchInput {
         market_supply: args.total_supply - creator_alloc,
-        graduation_target: args.graduation_target,
+        graduation_target: raise_target,
         price_multiple_bps: args.price_multiple_bps,
     })
     .map_err(GlobberError::from)?;

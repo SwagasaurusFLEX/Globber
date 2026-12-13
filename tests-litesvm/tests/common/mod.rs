@@ -554,6 +554,7 @@ impl Env {
             AccountMeta::new_readonly(system_program(), false),
             AccountMeta::new_readonly(rent_sysvar(), false),
             AccountMeta::new_readonly(cpmm(), false),
+            AccountMeta::new(self.fee_vault(), false),
         ])
     }
 
@@ -644,6 +645,13 @@ pub struct ModelOrder {
     pub amount: u64,
     pub fee: u64,
 }
+
+/// The program's graduation cut on top of the pool target (state.rs GRADUATION_CUT_BPS): 5%.
+pub const GRADUATION_CUT_BPS: u64 = 500;
+/// The raise a launch needs for a pool target (create_launch's formula).
+pub fn raise_for(target: u64) -> u64 { (target as u128 * (10_000 + GRADUATION_CUT_BPS) as u128 / 10_000) as u64 }
+/// The graduation cut out of a raise (graduate's formula): raise minus the pool's share, rounded in the pool's favor.
+pub fn cut_of(raise: u64) -> u64 { raise - (raise as u128 * 10_000).div_ceil((10_000 + GRADUATION_CUT_BPS) as u128) as u64 }
 
 /// The program's launch fee (state.rs LAUNCH_FEE): 0.1 SOL into the fee vault at creation, earned at once.
 pub const LAUNCH_FEE: u64 = 100_000_000;

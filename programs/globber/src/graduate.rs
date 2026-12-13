@@ -22,6 +22,8 @@ pub struct Graduated {
     pub pool_base_in: u64,
     pub lp_burned: u64,
     pub tokens_burned: u64,
+    /// The graduation cut moved to the fee vault (SPEC 15.6).
+    pub globber_cut: u64,
 }
 
 #[derive(Accounts)]
@@ -84,6 +86,9 @@ pub struct Graduate<'info> {
     /// CHECK: the Raydium CPMM program (compiled-in address).
     #[account(address = CPMM_PROGRAM)]
     pub cpmm_program: UncheckedAccount<'info>,
+    /// Receives the graduation cut (SPEC 15.6). Appended last so older account lists only grow.
+    #[account(mut, seeds = [FEE_VAULT_SEED, launch.key().as_ref()], bump = launch.fee_vault_bump)]
+    pub fee_vault: Box<Account<'info, FeeVault>>,
 }
 
 pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
@@ -110,7 +115,11 @@ pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
     .try_fold(0u64, |s, x| s.checked_add(*x))
     .ok_or(GlobberError::Overflow)?;
     let raise = a.launch.curve_quote.checked_sub(a.launch.q0).ok_or(GlobberError::Overflow)?;
-    let quote_in = raise.checked_sub(costs).ok_or(GlobberError::RaiseTooSmall)?;
+    // The graduation cut (SPEC 15.6): the raise is pool target × (1 + cut), so the pool's share is
+    // raise / (1 + cut), rounded up in the pool's favor; the rest is the cut.
+    let pool_share = (raise as u128 * 10_000).div_ceil(10_000 + GRADUATION_CUT_BPS as u128) as u64;
+    let cut = raise - pool_share;
+    let quote_in = pool_share.checked_sub(costs).ok_or(GlobberError::RaiseTooSmall)?;
     require!(quote_in > 0, GlobberError::RaiseTooSmall);
 
     // 2. Tokens so the pool opens at the curve's final spot price (SPEC 8.2 step 3).
@@ -150,7 +159,7 @@ pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
     //    and keeps `costs` for Raydium. A direct lamport move must be balanced within the next CPI's
     //    listed accounts, so the system transfer also lists the trading vault (the system program
     //    ignores extra accounts).
-    pay_from_vault(&a.quote_vault.to_account_info(), &a.pool_authority.to_account_info(), raise)?;
+    pay_from_vault(&a.quote_vault.to_account_info(), &a.pool_authority.to_account_info(), pool_share)?;
     let mut transfer = anchor_lang::solana_program::system_instruction::transfer(a.pool_authority.key, a.grad_wsol.key, quote_in);
     transfer.accounts.push(AccountMeta::new(a.quote_vault.key(), false));
     anchor_lang::solana_program::program::invoke_signed(
@@ -275,6 +284,11 @@ pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
         )?;
     }
 
+    // 10. The graduation cut (SPEC 15.6): the trading vault keeps it until here, after the last CPI, because a
+    //     direct lamport move must balance before any CPI that doesn't list both accounts.
+    pay_from_vault(&a.quote_vault.to_account_info(), &a.fee_vault.to_account_info(), cut)?;
+    a.launch.fees_accrued = a.launch.fees_accrued.checked_add(cut).ok_or(GlobberError::Overflow)?;
+
     let l = &mut a.launch;
     l.status = LaunchStatus::Graduated;
     l.graduated_slot = Clock::get()?.slot;
@@ -292,6 +306,7 @@ pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
         pool_base_in: base_in,
         lp_burned: lp_amount,
         tokens_burned: l.burned_at_graduation,
+        globber_cut: cut,
     });
     Ok(())
 }

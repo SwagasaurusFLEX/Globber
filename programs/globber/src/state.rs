@@ -35,6 +35,11 @@ pub const MIN_GRADUATION_TARGET: u64 = 7_000_000_000;
 /// counted as earned (`fees_accrued`), so `sweep_fees` sends it to ops like the buy fees (SPEC 15.5).
 pub const LAUNCH_FEE: u64 = 100_000_000;
 
+/// Graduation cut: 5% on top of the pool target (SPEC 15.6). The creator's graduation target is what the Raydium
+/// pool gets (before Raydium's own costs); the curve raises target × (1 + 5%), and at graduation the extra goes to
+/// the fee vault as earned fees, swept to ops. So the pool keeps the full target the creator chose.
+pub const GRADUATION_CUT_BPS: u64 = 500;
+
 /// Global config (SPEC 3.1). Changing it never affects existing launches.
 #[account]
 #[derive(InitSpace)]

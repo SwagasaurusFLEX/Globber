@@ -733,7 +733,7 @@ function renderCreateHints() {
   $("c-target-vibe").className = okG && g < 10 ? "red" : "";
   const L = g - 0.18;
   setText("c-target-hint", okG
-    ? `after graduation, a 1 SOL buy moves the price ~${fmt(((1 + 1 / L) ** 2 - 1) * 100, 0)}% · doubling it takes ~${fmt(L * (Math.SQRT2 - 1), 1)} SOL · less SOL = sharper spikes both ways`
+    ? `buyers raise ${fmt(g * 1.05, 2)} SOL · the pool gets the full ${+g.toFixed(2)} · 5% to Globber · after graduation, a 1 SOL buy moves the price ~${fmt(((1 + 1 / L) ** 2 - 1) * 100, 0)}% · doubling it takes ~${fmt(L * (Math.SQRT2 - 1), 1)} SOL · less SOL = sharper spikes both ways`
     : `minimum ${MIN_TARGET_SOL} SOL: below that, a few tenths of a SOL can double or crash the price after graduation`);
   $("c-target-hint").classList.toggle("red", !okG);
 

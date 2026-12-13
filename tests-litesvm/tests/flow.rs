@@ -197,13 +197,21 @@ impl Run {
         let k0 = self.env.lamports(&keeper.pubkey());
         let supply0 = self.env.mint_supply();
         let fee_rx0 = self.env.lamports(&create_pool_fee_receiver());
+        let fv0 = self.env.rent_free(&self.env.fee_vault());
+        let accrued0 = l.fees_accrued;
         let ix = self.env.ix_graduate(&keeper.pubkey());
         self.env.send(&[ix], &[&keeper]).unwrap();
         let g = self.env.launch_acc();
         assert_eq!(g.status, 2, "Graduated");
         assert_eq!(g.amm_pool, self.env.amm_pool());
-        // Every lamport of the raise went into the pool or paid Raydium's create fee and rents.
-        assert_eq!(g.pool_quote_in + g.pool_costs, raise);
+        // Every lamport of the raise went into the pool, paid Raydium's create fee and rents, or is Globber's
+        // 5% graduation cut, now earned in the fee vault (SPEC 15.6).
+        let cut = cut_of(raise);
+        assert!(cut > 0 && cut <= raise / 21 + 1, "cut {cut} of raise {raise}");
+        assert_eq!(g.pool_quote_in + g.pool_costs + cut, raise);
+        assert_eq!(self.env.rent_free(&self.env.fee_vault()), fv0 + cut);
+        assert_eq!(g.fees_accrued, accrued0 + cut);
+        self.m.fees_charged += cut;
         assert_eq!(self.env.lamports(&create_pool_fee_receiver()), fee_rx0 + 150_000_000, "0.15 SOL create fee");
         assert!(g.pool_costs < 200_000_000, "costs {} should be the fee plus ~0.04 SOL of rent", g.pool_costs);
         // The keeper fronted the temporary wSOL account's rent and got it back: it paid only the tx fee.
@@ -226,7 +234,7 @@ impl Run {
         assert_eq!(self.env.mint_supply(), supply0 - g.burned_at_graduation);
         // Unused reserve = the 0.1% margin plus the share matching Raydium's costs, which come out of
         // the raise (the pool gets raise - costs of quote, so it needs that much less base).
-        let share = (g.pool_costs as f64 / raise as f64) + 0.0011;
+        let share = ((g.pool_costs + cut) as f64 / raise as f64) + 0.0011;
         assert!((pool_left as f64) <= l.pool_reserve_amount as f64 * share, "pool reserve leftover {pool_left} too large");
         self.m.graduated = true;
         self.m.base_burned += unsold;
@@ -1032,4 +1040,42 @@ fn launch_fee_is_charged_and_swept_to_ops() {
     env.creator = poor;
     assert!(env.create_launch_vesting(10 * SOL, 0, 1_000, CLIFF, 1_000).is_err());
     assert_eq!(env.lamports(&env.launch), 0);
+}
+
+#[test]
+fn graduation_cut_keeps_the_full_pool_target() {
+    for target in [7 * SOL, 20 * SOL, 7 * SOL + 123_456_789] {
+        let mut r = Run::with_vesting(Cfg::default(), target, 0, 0, 0, 0);
+        let l = r.env.launch_acc();
+        // The curve raises the target plus 5%.
+        assert_eq!(l.graduation_quote - l.q0, raise_for(target));
+        let mut rng = Rng(0x9e3779b97f4a7c15);
+        r.env.goto(r.open_slot() + 1);
+        while r.env.launch_acc().status == 0 {
+            r.env.goto(r.env.slot() + rng.range(1, 4));
+            let _ = r.place(rng.range(0, 6) as usize, true, rng.range(SOL / 2, 2 * SOL), None); // late buys may be refused
+            r.env.goto(r.env.slot() + 3);
+            r.flush();
+            r.claim_all();
+        }
+        r.env.goto(r.env.slot() + 3);
+        r.flush();
+        r.claim_all();
+        let before = r.env.launch_acc();
+        let raise = before.curve_quote - before.q0;
+        assert_eq!(raise, raise_for(target));
+        r.graduate();
+        let g = r.env.launch_acc();
+        // The pool's share is exactly the creator's target (Raydium's own costs come out of it, as before).
+        assert_eq!(g.pool_quote_in + g.pool_costs, target, "pool share");
+        let cut = raise - target;
+        assert_eq!(cut, cut_of(raise));
+        assert_eq!(g.fees_accrued, before.fees_accrued + cut);
+        println!("target {} SOL: raise {} -> pool {} + Raydium costs {} + Globber cut {} lamports ({:.3}%)",
+            target as f64 / SOL as f64, raise, g.pool_quote_in, g.pool_costs, cut, cut as f64 * 100.0 / target as f64);
+        // And it's swept to ops with the launch fee and the trading fees.
+        let ops0 = r.env.lamports(&r.env.ops);
+        r.sweep();
+        assert!(r.env.lamports(&r.env.ops) >= ops0 + cut + LAUNCH_FEE);
+    }
 }

@@ -149,6 +149,12 @@ console.log("status after capped glob:", L.status, "(1 = graduating)");
 await send("graduate", [await C.ixGraduate({ payer: payer.publicKey, launch, mint: mint.publicKey })]);
 L = await launchState(launch);
 console.log("status", L.status, "pool", L.ammPool.toBase58(), "pool quote", C.sol(L.poolQuoteIn), "tokens burned", C.tokens(L.burnedAtGraduation));
+{ // 5% graduation cut on top: the pool's share (pool + Raydium's costs) is exactly the 7 SOL target, the rest is earned.
+  const raise = L.graduationQuote - L.q0, cut = raise - (L.poolQuoteIn + L.poolCosts);
+  if (L.poolQuoteIn + L.poolCosts !== 7_000_000_000n) throw new Error(`pool share ${L.poolQuoteIn + L.poolCosts} != 7 SOL`);
+  if (cut !== 350_000_000n) throw new Error(`graduation cut ${cut} != 0.35 SOL`);
+  console.log("graduation cut ok: raise", C.sol(raise), "-> pool share 7 SOL + Globber", C.sol(cut), "SOL");
+}
 
 // 5. after graduation the allocation is still locked (3-day minimum); burn the rest of it
 const vest = new Transaction().add(C.computeLimit(400_000), await C.ixClaimVested({ creator: payer.publicKey, launch, mint: mint.publicKey }));

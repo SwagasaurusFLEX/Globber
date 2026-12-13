@@ -221,6 +221,7 @@ pub fn ix_graduate(payer: &Pubkey, launch: &Pubkey, mint: &Pubkey, r: &Raydium) 
         AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
         AccountMeta::new_readonly(RENT_SYSVAR, false),
         AccountMeta::new_readonly(r.program, false),
+        AccountMeta::new(pda(&[b"fee_vault", launch.as_ref()]), false), // receives the 5% graduation cut
     ])
 }
 

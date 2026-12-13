@@ -287,7 +287,7 @@ export async function ixGraduate({ payer, launch, mint }) {
     r(rp("vault_and_lp_mint_auth_seed")), w(ammPool), w(lpMint), w(ata(poolAuthority, lpMint, SPL_TOKEN)),
     w(rp("pool_vault", ammPool, m0)), w(rp("pool_vault", ammPool, m1)), w(RAYDIUM.feeReceiver),
     w(rp("observation", ammPool)), r(SPL_TOKEN), r(TOKEN_2022), r(ATA_PROGRAM), r(SystemProgram.programId),
-    r(SYSVAR_RENT_PUBKEY), r(RAYDIUM.program),
+    r(SYSVAR_RENT_PUBKEY), r(RAYDIUM.program), w(vault("fee_vault", launch)), // fee vault: the 5% graduation cut
   ], DISC["ix:graduate"]);
 }
 

@@ -1001,6 +1001,7 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D23 | **Keeper alert** when a closed glob stays unrecorded or the open glob overruns, more than 10 slots. |
 | D24 | **Opening glob (v0.4):** at least 150 slots (~60 s), then q = 1/60 per slot, max 400 (~2 min 40 s; 3 min would need more than 400 and thin the SlotHashes margin, 7.1). It still opens at creation (David, 2026-12-12). |
 | D25 | **Creator allocation up to 50%**, a config value (the program allows up to 50%). |
+| D29 | **Graduation cut 5% on top** of the pool target (`GRADUATION_CUT_BPS`): the pool gets the full target, the extra 5% is raised by the curve and swept to ops. |
 | D28 | **Launch fee 0.1 SOL**, a program constant (`LAUNCH_FEE`), earned at creation, swept to ops; pays for image hosting. Rent is never refunded. |
 | D27 | **Graduation target at least 7 SOL**, a program constant (`MIN_GRADUATION_TARGET`). UI default 20 SOL. Older launches under 7 SOL are flagged HIGH RISK in the UI. |
 | D26 | **Minimum lock: nothing unlocks until 3 days after graduation** (648,000 slots, program constant). **Creator burns** of the locked allocation, any time (`burn_allocation`). **Optional creator buy** in the launch transaction (client-side). |
@@ -1302,3 +1303,25 @@ After graduation the Raydium pool holds about L = raise − 0.18 SOL. Constant p
   not counting an optional creator buy.
 - **Tests:** `launch_fee_is_charged_and_swept_to_ops` (exact cost breakdown, sweep to ops, a creator with rent but
   not the fee is refused and nothing is created). Every other test's vault model starts with the fee in the vault.
+
+### 15.6 Graduation cut: 5% on top of the pool target (2026-12-12)
+
+- **What:** the creator's graduation target T is what the Raydium pool gets (before Raydium's own create fee and
+  rents, as before). `create_launch` builds the curve to raise R = floor(T · 10500 / 10000). At graduation the pool's
+  share is ceil(R · 10000 / 10500) = T exactly, and the rest (R − T ≈ 5% of T) moves from the trading vault to the
+  fee vault as earned fees (`fees_accrued`), swept to ops. Constant `GRADUATION_CUT_BPS` = 500. The `graduate`
+  instruction takes the fee vault as a new last account; the `Graduated` event gains `globber_cut`.
+- **Why:** David's decision. After graduation Globber earns nothing (the pool is Raydium's, the LP is burned), so the
+  cut is Globber's share of a successful coin. Pump.fun took ~6 SOL of ~85 (about 7%) when graduating to Raydium,
+  plus ~1% per trade; it dropped that cut once it ran its own exchange (PumpSwap, March 2025). Taking it on top keeps
+  the liquidity promise: the 7 SOL minimum still means a 7 SOL pool, and creators lose nothing. Buyers pay ~5% more
+  along the curve; the pool still opens at the curve's final price (the pool's tokens are matched to its SOL).
+- **Ordering detail:** the cut moves after the last CPI in `graduate` (a direct lamport move must balance before any
+  CPI that doesn't list both accounts).
+- **Older devnet launches** (made before this upgrade, raise = target) also pay the cut when they graduate: their pool
+  is ~4.8% below their target. Test coins only; mainnet starts with the cut.
+- **Revenue per graduated coin** (launch fee + 0.5% trading fees on the raise + cut): 7 SOL ≈ 0.49 SOL,
+  20 SOL ≈ 1.2 SOL, 50 SOL ≈ 2.9 SOL.
+- **Tests:** `graduation_cut_keeps_the_full_pool_target` (7, 20 and 7.123456789 SOL: raise = target + 5%, pool share
+  = target exactly, cut earned and swept); every graduation in the suite checks pool + costs + cut = raise.
+  Devnet e2e: 7 SOL target → raise 7.35, pool share 7, cut 0.35.

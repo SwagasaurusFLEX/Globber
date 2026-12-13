@@ -5,7 +5,8 @@
 //!   2. raises an ALERT if a closed glob stays unrecorded, or the open glob overruns, by more than
 //!      `ALERT_SLOTS` (orders still work then, but the open glob runs long),
 //!   3. graduates any launch whose graduation glob has closed (`graduate`),
-//!   4. delivers every order in a recorded glob (`claim`, several per transaction).
+//!   4. delivers every order in a recorded glob (`claim`, several per transaction; if a bundle is refused,
+//!      one at a time, and a claim that fails on its own is set aside for `PARK_SLOTS`).
 //!
 //! It never holds user funds: `claim` pays only the order's owner, enforced on-chain. Its wallet only
 //! pays transaction fees (and fronts ~0.002 SOL of rent during `graduate`, refunded in the same
@@ -27,7 +28,8 @@ use solana_rpc_client_api::config::{RpcAccountInfoConfig, RpcProgramAccountsConf
 use solana_rpc_client_api::filter::{Memcmp, RpcFilterType};
 use solana_signer::Signer;
 use solana_transaction::Transaction;
-use std::collections::{BTreeMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 // ───────────── the keeper ─────────────
@@ -35,10 +37,16 @@ use std::time::Duration;
 /// Slots a closed glob may stay unrecorded (or the open glob may overrun its max) before an ALERT.
 const ALERT_SLOTS: u64 = 10;
 
+/// Slots (~5 minutes) a claim that fails on its own is set aside before it's tried again. One bad order
+/// (say its owner closed their token account) must not sink the other claims bundled with it, pass after pass.
+const PARK_SLOTS: u64 = 750;
+
 struct Keeper {
     rpc: RpcClient,
     wallet: Keypair,
     raydium: Raydium,
+    /// Order account -> slot until which its claim is skipped.
+    parked: RefCell<HashMap<Pubkey, u64>>,
 }
 
 impl Keeper {
@@ -65,13 +73,19 @@ impl Keeper {
     /// `confirm = false` (records and claims) doesn't wait for confirmation, so one slow confirmation never
     /// holds up the next glob. A duplicate from the next pass fails harmlessly (preflight, or on-chain at worst).
     fn send(&self, what: &str, ixs: &[Instruction], cu: u32, confirm: bool) -> bool {
+        self.try_send(what, ixs, cu, confirm).is_ok()
+    }
+
+    /// As `send`; on failure returns the error, and whether the program itself refused it (preflight) as
+    /// opposed to the RPC or network failing.
+    fn try_send(&self, what: &str, ixs: &[Instruction], cu: u32, confirm: bool) -> Result<(), (String, bool)> {
         let mut all = vec![compute_limit(cu)];
         all.extend_from_slice(ixs);
         let bh = match self.rpc.get_latest_blockhash() {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("{what}: blockhash: {e}");
-                return false;
+                return Err((e.to_string(), false));
             }
         };
         let tx = Transaction::new_signed_with_payer(&all, Some(&self.wallet.pubkey()), &[&self.wallet], bh);
@@ -79,7 +93,7 @@ impl Keeper {
         match res {
             Ok(sig) => {
                 println!("{what}: {} {sig}", if confirm { "ok" } else { "sent" });
-                true
+                Ok(())
             }
             Err(e) => {
                 let msg = e.to_string();
@@ -87,7 +101,8 @@ impl Keeper {
                 if !msg.contains("GlobStillOpen") && !msg.contains("WrongGlob") && !msg.contains("AccountNotInitialized") {
                     eprintln!("{what}: {}", msg.lines().next().unwrap_or(""));
                 }
-                false
+                let refused = msg.contains("simulation failed") || msg.contains("Error processing Instruction");
+                Err((msg, refused))
             }
         }
     }
@@ -133,10 +148,12 @@ impl Keeper {
         }
 
         // 3. Deliver every order whose glob has settled.
-        let orders: Vec<OrderView> = self.program_accounts("Order", ORDER_LEN).into_iter().map(|(_, d)| parse_order(&d)).collect();
+        let orders: Vec<(Pubkey, OrderView)> =
+            self.program_accounts("Order", ORDER_LEN).into_iter().map(|(k, d)| (k, parse_order(&d))).collect();
+        self.parked.borrow_mut().retain(|_, until| *until > slot);
         let glob_keys: Vec<(Pubkey, u64)> = orders
             .iter()
-            .map(|o| (o.launch, o.glob_id))
+            .map(|(_, o)| (o.launch, o.glob_id))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
@@ -152,19 +169,43 @@ impl Keeper {
                 }
             }
         }
-        let mut batch: BTreeMap<(Pubkey, u64), Vec<Instruction>> = BTreeMap::new();
-        for o in &orders {
+        let mut batch: BTreeMap<(Pubkey, u64), Vec<(Pubkey, Instruction)>> = BTreeMap::new();
+        for (key, o) in &orders {
+            if self.parked.borrow().contains_key(key) {
+                continue;
+            }
             let (Some(g), Some(l)) = (globs.get(&(o.launch, o.glob_id)), launches.get(&o.launch)) else { continue };
             batch
                 .entry((o.launch, o.glob_id))
                 .or_default()
-                .push(ix_claim(&self.wallet.pubkey(), &o.launch, &l.mint, o.glob_id, &o.owner, o.nonce, &g.recorder));
+                .push((*key, ix_claim(&self.wallet.pubkey(), &o.launch, &l.mint, o.glob_id, &o.owner, o.nonce, &g.recorder)));
         }
-        for ((launch, gid), ixs) in batch {
-            for chunk in ixs.chunks(CLAIMS_PER_TX) {
-                self.send(&format!("claim {} order(s) {launch} glob {gid}", chunk.len()), chunk, 1_000_000, false);
+        for ((launch, gid), items) in batch {
+            for chunk in items.chunks(CLAIMS_PER_TX) {
+                let ixs: Vec<Instruction> = chunk.iter().map(|(_, ix)| ix.clone()).collect();
+                let what = format!("claim {} order(s) {launch} glob {gid}", chunk.len());
+                // If the program refuses the bundle, one claim in it is bad: deliver the rest one at a time,
+                // and set aside any that fail alone. The keeper never creates token accounts for owners
+                // (someone could close and reopen theirs to farm the keeper's rent).
+                if let Err((msg, true)) = self.try_send(&what, &ixs, 1_000_000, false) {
+                    if chunk.len() == 1 {
+                        self.park(&chunk[0].0, slot, &msg);
+                        continue;
+                    }
+                    for (key, ix) in chunk {
+                        if let Err((msg, true)) = self.try_send(&format!("claim order {key}"), std::slice::from_ref(ix), 300_000, false) {
+                            self.park(key, slot, &msg);
+                        }
+                    }
+                }
             }
         }
+    }
+
+    fn park(&self, order: &Pubkey, slot: u64, why: &str) {
+        let reason = why.lines().find(|l| l.contains("Error") || l.contains("error")).unwrap_or(why.lines().next().unwrap_or(""));
+        eprintln!("claim for order {order} keeps failing, skipping it for {PARK_SLOTS} slots: {reason}");
+        self.parked.borrow_mut().insert(*order, slot + PARK_SLOTS);
     }
 }
 
@@ -176,7 +217,7 @@ fn main() {
     let interval = arg("--interval-ms").map(|v| v.parse().expect("--interval-ms")).unwrap_or(400u64);
     let (rpc, wallet, devnet) = connect(&config);
     println!("program: {PROGRAM_ID}; Raydium: {}", if devnet { "devnet" } else { "mainnet IDs (localnet clone)" });
-    let keeper = Keeper { rpc, wallet, raydium: raydium_for(devnet) };
+    let keeper = Keeper { rpc, wallet, raydium: raydium_for(devnet), parked: RefCell::new(HashMap::new()) };
     loop {
         keeper.pass();
         if once {

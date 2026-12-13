@@ -1,0 +1,15 @@
+{
+  "name": "globber-server",
+  "private": true,
+  "type": "module",
+  "description": "Serves the Globber UI and uploads coin images + metadata to Arweave (ArDrive Turbo), paid by Globber.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@ardrive/turbo-sdk": "^2.2.0"
+  }
+}

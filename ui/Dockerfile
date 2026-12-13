@@ -1,6 +1,14 @@
-# Railway: set this service's Root Directory to /ui. Serves the static site on $PORT.
-# dist/app.js is built locally (npm run build) and committed, so no Node is needed here.
-FROM caddy:2.8.4-alpine
-COPY index.html style.css /srv/
-COPY dist/app.js /srv/dist/app.js
-CMD ["sh", "-c", "exec caddy file-server --root /srv --listen :${PORT:-8080}"]
+# Railway: this service's Root Directory is /ui. One Node server serves the static site and /api/upload
+# (coin images + metadata to Arweave through ArDrive Turbo, paid by Globber).
+# dist/app.js is built locally (npm run build) and committed, so the image needs no build step.
+# Set on Railway: UPLOADER_KEY (the uploader wallet's secret key) and NETWORK (devnet | mainnet). PORT is Railway's.
+FROM node:22-alpine
+WORKDIR /srv
+COPY server/package.json server/package-lock.json server/
+RUN cd server && npm ci --omit=dev && npm cache clean --force
+COPY index.html style.css ./
+COPY dist/app.js dist/app.js
+COPY server/server.mjs server/
+ENV HOST=0.0.0.0 NODE_ENV=production
+USER node
+CMD ["node", "server/server.mjs"]

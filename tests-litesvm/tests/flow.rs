@@ -1079,3 +1079,76 @@ fn graduation_cut_keeps_the_full_pool_target() {
         assert!(r.env.lamports(&r.env.ops) >= ops0 + cut + LAUNCH_FEE);
     }
 }
+
+/// Buy until the launch is Graduating and its last glob is claimed, ready for `graduate`.
+fn run_to_graduating(target: u64) -> Run {
+    let mut r = Run::with_vesting(Cfg::default(), target, 0, 0, 0, 0);
+    let mut rng = Rng(0x2545f4914f6cdd1d);
+    r.env.goto(r.open_slot() + 1);
+    while r.env.launch_acc().status == 0 {
+        r.env.goto(r.env.slot() + rng.range(1, 4));
+        let _ = r.place(rng.range(0, 6) as usize, true, rng.range(SOL / 2, 2 * SOL), None);
+        r.env.goto(r.env.slot() + 3);
+        r.flush();
+        r.claim_all();
+    }
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
+    r.claim_all();
+    r
+}
+
+#[test]
+fn prefunded_grad_wsol_cannot_block_graduation() {
+    // Griefing attempt: send lamports to the temporary wSOL account's predictable address before graduation.
+    // Before the fix, create_account refused the address and the launch was stuck in Graduating forever.
+    // An odd amount (not just the rent minimum) also checks the spare lamports end up somewhere sane.
+    let mut r = run_to_graduating(7 * SOL);
+    let wsol = r.env.grad_wsol();
+    let gift = 1_234_567_891;
+    r.env.svm.airdrop(&wsol, gift).unwrap();
+    let keeper = r.keeper.insecure_clone();
+    let k0 = r.env.lamports(&keeper.pubkey());
+    let before = r.env.launch_acc();
+    let raise = before.curve_quote - before.q0;
+    let ix = r.env.ix_graduate(&keeper.pubkey());
+    r.env.send(&[ix], &[&keeper]).unwrap();
+    let g = r.env.launch_acc();
+    assert_eq!(g.status, 2, "Graduated");
+    // The pool is exactly as it would have been: the gift didn't leak into it.
+    assert_eq!(g.pool_quote_in + g.pool_costs + cut_of(raise), raise);
+    assert_eq!(r.env.token_balance(&r.env.amm_vault(&native_mint())), g.pool_quote_in);
+    assert_eq!(r.env.lamports(&wsol), 0, "temporary wSOL account closed");
+    assert_eq!(r.env.lamports(&r.env.pool_authority()), 0, "nothing left with the pool creator");
+    // The gift went to whoever paid for graduation; the keeper paid only the tx fee otherwise.
+    assert_eq!(r.env.lamports(&keeper.pubkey()), k0 - 5_000 + gift);
+    r.m.fees_charged += cut_of(raise);
+    r.claim_all();
+}
+
+#[test]
+fn prefunding_every_graduation_address_cannot_block_it() {
+    // Same attack on every address graduation creates: ours and Raydium's.
+    let mut r = run_to_graduating(7 * SOL);
+    let min = r.env.svm.minimum_balance_for_rent_exemption(0);
+    let targets = [
+        ("grad_wsol", r.env.grad_wsol()),
+        ("amm_pool", r.env.amm_pool()),
+        ("lp_mint", r.env.lp_mint()),
+        ("lp_token", r.env.lp_token()),
+        ("observation", r.env.observation()),
+        ("vault wsol", r.env.amm_vault(&native_mint())),
+        ("vault coin", r.env.amm_vault(&r.env.mint)),
+    ];
+    for (_, a) in &targets {
+        r.env.svm.airdrop(a, min).unwrap();
+    }
+    let keeper = r.keeper.insecure_clone();
+    let ix = r.env.ix_graduate(&keeper.pubkey());
+    if let Err(e) = r.env.send(&[ix], &[&keeper]) {
+        panic!("graduation blocked by pre-funded addresses: {e}");
+    }
+    assert_eq!(r.env.launch_acc().status, 2, "Graduated");
+    assert_eq!(r.env.lamports(&r.env.grad_wsol()), 0);
+    assert_eq!(r.env.lamports(&r.env.pool_authority()), 0, "pre-funded Raydium rent swept back to the vault");
+}

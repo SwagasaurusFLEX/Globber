@@ -135,7 +135,6 @@ td.side-b { color: var(--ooze); } td.side-s { color: var(--red); }
 .drop .info b { color: var(--ooze); opacity: 1; }
 .err { color: var(--red); font-size: 11px; margin-top: 6px; min-height: 16px; }
 .blob.img { background: #000 center/cover no-repeat; color: transparent; border-radius: 50%; border: 1px solid var(--ooze-dim); }
-.banner { height: 120px; border: 1px solid var(--ooze-faint); background: #000 center/cover no-repeat; margin-bottom: 18px; }
 
 .hidden { display: none !important; }
 footer { text-align: center; font-size: 10px; letter-spacing: 3px; opacity: .35; padding: 40px 0; position: relative; z-index: 10; }

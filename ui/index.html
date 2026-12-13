@@ -7,8 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=VT323&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=98807ea989">
-<script type="module" src="dist/app.js?v=9784b81545"></script>
+<link rel="stylesheet" href="style.css?v=ddb9d6abe3">
+<script type="module" src="dist/app.js?v=d0fcb412d6"></script>
 </head>
 <body>
 <div class="scanlines"></div><div class="vignette"></div>
@@ -41,7 +41,6 @@
 
 <!-- LAUNCH -->
 <div class="shell hidden" id="v-launch">
-  <div class="banner hidden" id="lp-banner"></div>
   <div class="lp-head">
     <div class="blob" id="lp-blob">?</div>
     <div>
@@ -122,13 +121,9 @@
     </div>
     <label class="f">IMAGE OR GIF</label>
     <div class="drop" id="drop-img"><div class="pv" id="pv-img">+</div>
-      <div class="info"><b>DROP AN IMAGE OR GIF · OR CLICK</b><br>JPG · PNG · GIF · WEBP · max 15 MB<br>cropped to a 512×512 square</div></div>
+      <div class="info"><b>DROP AN IMAGE OR GIF · OR CLICK</b><br>JPG · PNG · GIF · WEBP<br>max 512×512 pixels · max 100 KB</div></div>
     <input type="file" id="f-img" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
     <div class="err" id="err-img"></div>
-    <label class="f">BANNER (OPTIONAL)</label>
-    <div class="drop" id="drop-ban" style="min-height:90px"><div class="info"><b>DROP A BANNER · OR CLICK</b><br>3:1 wide · JPG · PNG · GIF · WEBP · max 15 MB · cropped to 900×300</div></div>
-    <input type="file" id="f-ban" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
-    <div class="err" id="err-ban"></div>
     <label class="f">DESCRIPTION</label><input type="text" id="c-desc" placeholder="it oozes" maxlength="280">
     <div class="two">
       <div><label class="f">X / TWITTER (OPTIONAL)</label><input type="text" id="c-x" placeholder="https://x.com/..."></div>

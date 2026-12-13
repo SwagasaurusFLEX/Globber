@@ -56,7 +56,7 @@ let gen = 0; // bumps on every navigation, so stale async work can stop
 
 const localMeta = mint => { try { return JSON.parse(localStorage.getItem("globber:meta:" + mint) || "null"); } catch { return null; } };
 
-// Coin image, banner, description and links live on Arweave; the coin's on-chain metadata URI points at the JSON.
+// Coin image, description and links live on Arweave; the coin's on-chain metadata URI points at the JSON.
 // Only Arweave gateway links of the exact id shape are used (they go into CSS url() and fetch()).
 const AR_LINK = /^https:\/\/(arweave\.net|ar-io\.dev)\/[A-Za-z0-9_-]{43}$/;
 const okLink = v => (typeof v === "string" && /^https?:\/\/[^\s"'<>()\\]+$/.test(v) ? v : "");
@@ -69,7 +69,7 @@ function remoteMeta(uri) {
   remote.set(uri, "loading");
   fetch(uri).then(r => r.json()).then(j => {
     remote.set(uri, {
-      img: AR_LINK.test(j.image) ? j.image : null, banner: AR_LINK.test(j.banner) ? j.banner : null,
+      img: AR_LINK.test(j.image) ? j.image : null,
       desc: typeof j.description === "string" ? j.description.slice(0, 280) : "",
       x: okLink(j.twitter), tg: okLink(j.telegram), web: okLink(j.website),
     });
@@ -371,7 +371,6 @@ function renderHead() {
   $("lp-risk").classList.toggle("hidden", !risky);
   const b = $("lp-blob");
   b.className = "blob" + (lm?.img ? " img" : ""); b.style.backgroundImage = lm?.img ? `url(${lm.img})` : ""; b.textContent = lm?.img ? "" : m.symbol.slice(0, 4);
-  $("lp-banner").classList.toggle("hidden", !lm?.banner); $("lp-banner").style.backgroundImage = lm?.banner ? `url(${lm.banner})` : "";
   const cr = $("lp-creator"); cr.textContent = short(L.creator); cr.href = explorer("address", L.creator.toBase58());
   const mi = $("lp-mint"); mi.textContent = short(L.mint); mi.href = explorer("address", L.mint.toBase58());
   const links = [lm?.x && ["X", lm.x], lm?.tg && ["TG", lm.tg], lm?.web && ["WEB", lm.web]].filter(Boolean).filter(([, u]) => /^https?:\/\//.test(u));
@@ -680,60 +679,43 @@ async function placeOrder() {
 
 // ───────────── create ─────────────
 
-const TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"], MAX = 15 * 1024 * 1024;
-const UP_MAX = 100 * 1024; // per file: the upload server's limit (inside Arweave/Turbo's free size)
-const picked = { img: null, ban: null };
-const dataBytes = d => Math.floor((d.length - d.indexOf(",") - 1) * 3 / 4);
+const TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+const IMG_PX = 512; // the coin image must be at most 512×512 pixels; it's uploaded exactly as given, never resized
+const IMG_BYTES = 100 * 1024; // and at most 100 KB (the upload server's limit, inside Arweave/Turbo's free size)
+const picked = { img: null };
 const readUrl = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
 
-/** Crop to exactly w×h and compress under 100 KB (WEBP, else JPEG). A small GIF that already fits stays animated. */
-async function shrink(file, w, h) {
-  if (file.type === "image/gif" && file.size <= UP_MAX) {
-    const v = new DataView(await file.slice(0, 10).arrayBuffer());
-    if (v.getUint16(6, true) <= w && v.getUint16(8, true) <= h) return readUrl(file);
-  }
-  const url = URL.createObjectURL(file), im = new Image();
-  await new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(new Error("that file isn't a readable image")); im.src = url; });
-  const s = Math.max(w / im.width, h / im.height), cw = im.width * s, ch = im.height * s;
-  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
-  cv.getContext("2d").drawImage(im, (w - cw) / 2, (h - ch) / 2, cw, ch);
-  URL.revokeObjectURL(url);
-  for (const type of ["image/webp", "image/jpeg"])
-    for (const q of [0.9, 0.82, 0.74, 0.66, 0.58, 0.5, 0.42]) {
-      const d = cv.toDataURL(type, q);
-      if (d.startsWith("data:" + type) && dataBytes(d) <= UP_MAX) return d;
-    }
-  throw new Error("couldn't get that image under 100 KB, try a simpler one");
-}
-
-/** Upload image (+ banner) and the metadata JSON to Arweave through the site's server. Returns the metadata URI. */
+/** Upload the image and the metadata JSON to Arweave through the site's server. Returns the metadata URI. */
 async function uploadMeta(f) {
-  const b64 = d => d && d.slice(d.indexOf(",") + 1);
   let r;
   try {
     r = await fetch("/api/upload", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ image: b64(f.img), banner: b64(f.banner), name: f.name, symbol: f.symbol, description: f.desc, twitter: f.x, telegram: f.tg, website: f.web }) });
+      body: JSON.stringify({ image: f.img.slice(f.img.indexOf(",") + 1), name: f.name, symbol: f.symbol, description: f.desc, twitter: f.x, telegram: f.tg, website: f.web }) });
   } catch { throw new Error("couldn't reach the image upload, check your connection"); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !AR_LINK.test(j.uri || "")) throw new Error(j.error || `image upload failed (${r.status})`);
   return j.uri;
 }
 
-function wireDrop(key) {
-  const drop = $("drop-" + key), inp = $("f-" + key), err = $("err-" + key);
+function wireImageDrop() {
+  const drop = $("drop-img"), inp = $("f-img"), err = $("err-img"), pv = $("pv-img");
+  const clear = () => { picked.img = null; pv.style.backgroundImage = ""; pv.textContent = "+"; };
   const take = async f => {
     err.textContent = "";
     if (!f) return;
+    clear();
     if (!TYPES.includes(f.type)) return (err.textContent = "// only JPG, PNG, GIF or WEBP");
-    if (f.size > MAX) return (err.textContent = `// too big: ${(f.size / 1048576).toFixed(1)} MB (max 15 MB)`);
-    try {
-      picked[key] = key === "img" ? await shrink(f, 512, 512) : await shrink(f, 900, 300);
-      if (key === "img") { $("pv-img").style.backgroundImage = `url(${picked.img})`; $("pv-img").textContent = ""; }
-      else { drop.style.background = `#000 url(${picked.ban}) center/cover no-repeat`; drop.querySelector(".info").style.opacity = 0; }
-    } catch (e) { err.textContent = "// " + e.message; }
+    if (f.size > IMG_BYTES) return (err.textContent = `// too big: ${Math.ceil(f.size / 1024)} KB · max 100 KB`);
+    const url = await readUrl(f), im = new Image();
+    try { await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; }); }
+    catch { return (err.textContent = "// that file isn't a readable image"); }
+    if (im.naturalWidth > IMG_PX || im.naturalHeight > IMG_PX)
+      return (err.textContent = `// image is ${im.naturalWidth}×${im.naturalHeight} · max ${IMG_PX}×${IMG_PX}`);
+    picked.img = url;
+    pv.style.backgroundImage = `url(${url})`; pv.textContent = "";
   };
   drop.onclick = () => inp.click();
-  inp.onchange = () => take(inp.files[0]);
+  inp.onchange = () => { take(inp.files[0]); inp.value = ""; };
   drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); take(e.dataTransfer.files[0]); };
@@ -811,8 +793,8 @@ async function createLaunch() {
   const buy = parseUnits($("c-buy").value || "0", 9);
   if (buy == null || (buy > 0n && buy < cfg.minOrderQuote)) return (e.textContent = `// buy at launch: 0, or at least ${fmtUnits(cfg.minOrderQuote, 9)} SOL`);
   const burnPct = alloc > 0 ? BigInt(+$("c-burn-pct").value) : 0n;
-  // Image, banner, description and links go to Arweave first; the returned link is written into the coin.
-  const meta = { img: picked.img, banner: picked.ban, desc: $("c-desc").value.trim(), x: $("c-x").value.trim(), tg: $("c-tg").value.trim(), web: $("c-web").value.trim() };
+  // Image, description and links go to Arweave first; the returned link is written into the coin.
+  const meta = { img: picked.img, desc: $("c-desc").value.trim(), x: $("c-x").value.trim(), tg: $("c-tg").value.trim(), web: $("c-web").value.trim() };
   e.textContent = "// uploading image…";
   let uri;
   try { uri = await uploadMeta({ ...meta, name, symbol }); }
@@ -822,8 +804,7 @@ async function createLaunch() {
   const p = { name, symbol, uri, totalSupply: supply, graduationTarget: tgt, priceMultipleBps: mult, creatorAllocBps: alloc,
     vestCliffSlots: alloc ? days(cliff) : 0n, vestDurationSlots: alloc ? days(vest) : 0n, bandBps: band };
   // Also keep a local copy keyed by mint, so the page shows it at once (before the Arweave read).
-  try { localStorage.setItem("globber:meta:" + mint.publicKey.toBase58(), JSON.stringify(meta)); }
-  catch { localStorage.setItem("globber:meta:" + mint.publicKey.toBase58(), JSON.stringify({ ...meta, banner: null })); }
+  try { localStorage.setItem("globber:meta:" + mint.publicKey.toBase58(), JSON.stringify(meta)); } catch {}
   // One transaction: create, then (optional) the creator's buy into the opening glob, then (optional) burn the
   // whole allocation. All or nothing.
   const launch = await C.launchPda(mint.publicKey);
@@ -917,7 +898,7 @@ async function boot() {
   };
   addEventListener("hashchange", route);
   addEventListener("resize", () => cur && renderLaunch());
-  wireDrop("img"); wireDrop("ban");
+  wireImageDrop();
 
   await C.initDiscriminators();
   const warn = m => { $("warnbar").textContent = m; $("warnbar").classList.remove("hidden"); };

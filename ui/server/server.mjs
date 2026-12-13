@@ -42,8 +42,8 @@ const GATEWAY = NETWORK === "mainnet" ? "https://arweave.net" : "https://ar-io.d
 // ───────────── limits ─────────────
 
 const MAX_IMAGE = 100 * 1024; // each file stays under Turbo's 105 KiB free size
-const SIZES = { image: [512, 512], banner: [900, 300] }; // max pixels (the browser crops to exactly this)
-const MAX_BODY = 320 * 1024; // two base64 images + text
+const MAX_PX = 512; // the coin image must be at most 512×512 pixels (uploaded exactly as given, never resized)
+const MAX_BODY = 160 * 1024; // one base64 image + text
 const PER_IP = { n: 6, ms: 10 * 60_000 }; // 6 uploads per IP per 10 minutes
 const GLOBAL = { n: 200, ms: 60 * 60_000 }; // 200 uploads per hour in total
 
@@ -110,14 +110,13 @@ function sniff(b) {
   return null;
 }
 
-function checkImage(b64, which) {
-  if (typeof b64 !== "string") throw new Error(`${which} missing`);
+function checkImage(b64) {
+  if (typeof b64 !== "string") throw new Error("image missing");
   const b = Buffer.from(b64, "base64");
-  if (b.length > MAX_IMAGE) throw new Error(`${which} too big (${Math.ceil(b.length / 1024)} KB, max 100 KB)`);
+  if (b.length > MAX_IMAGE) throw new Error(`image too big (${Math.ceil(b.length / 1024)} KB, max 100 KB)`);
   const s = sniff(b);
-  if (!s) throw new Error(`${which} is not a JPG, PNG, GIF or WEBP`);
-  const [mw, mh] = SIZES[which];
-  if (!(s.w >= 1 && s.h >= 1 && s.w <= mw && s.h <= mh)) throw new Error(`${which} must be at most ${mw}×${mh} (got ${s.w}×${s.h})`);
+  if (!s) throw new Error("image is not a JPG, PNG, GIF or WEBP");
+  if (!(s.w >= 1 && s.h >= 1 && s.w <= MAX_PX && s.h <= MAX_PX)) throw new Error(`image must be at most ${MAX_PX}×${MAX_PX} (got ${s.w}×${s.h})`);
   return { b, type: s.type };
 }
 
@@ -147,20 +146,16 @@ async function upload(req, res) {
   if (!allow(clientIp(req))) return json(res, 429, { error: "too many uploads, try again in a few minutes" });
   let body;
   try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { error: e.message === "too big" ? "upload too big" : "bad request" }); }
-  let img, ban = null;
-  try {
-    img = checkImage(body.image, "image");
-    if (body.banner) ban = checkImage(body.banner, "banner");
-  } catch (e) { return json(res, 400, { error: e.message }); }
+  let img;
+  try { img = checkImage(body.image); } catch (e) { return json(res, 400, { error: e.message }); }
   const name = text(body.name, 32), symbol = text(body.symbol, 10);
   if (!name || !symbol) return json(res, 400, { error: "name and ticker required" });
   try {
-    const [image, banner] = await Promise.all([put(img.b, img.type), ban ? put(ban.b, ban.type) : null]);
+    const image = await put(img.b, img.type);
     // Token metadata JSON in the common shape wallets and explorers read (name, symbol, description, image),
-    // plus the links and banner the Globber page shows.
+    // plus the links the Globber page shows.
     const meta = {
       name, symbol, description: text(body.description, 280), image,
-      ...(banner && { banner }),
       ...(link(body.twitter) && { twitter: link(body.twitter) }),
       ...(link(body.telegram) && { telegram: link(body.telegram) }),
       ...(link(body.website) && { website: link(body.website), external_url: link(body.website) }),
@@ -169,7 +164,7 @@ async function upload(req, res) {
     };
     const uri = await put(Buffer.from(JSON.stringify(meta)), "application/json");
     console.log("uploaded", symbol, uri);
-    json(res, 200, { uri, image, banner });
+    json(res, 200, { uri, image });
   } catch (e) {
     console.error("upload failed:", e.message);
     json(res, 502, { error: "the image host didn't accept the upload, try again" });

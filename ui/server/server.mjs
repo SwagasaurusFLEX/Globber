@@ -137,7 +137,18 @@ function allow(ip) {
   return true;
 }
 // Railway puts the client first in X-Forwarded-For; locally it's the socket.
-const clientIp = req => (process.env.TRUST_PROXY === "0" ? null : String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()) || req.socket.remoteAddress;
+// The client's IP, for rate limiting. Behind Railway's edge proxy: X-Real-IP, which the edge overwrites on every
+// request. Otherwise the LAST X-Forwarded-For entry (added by the proxy in front of us); never the first, which
+// the sender writes and can fake. TRUST_PROXY=0 (no proxy in front) uses the connection's own address.
+const clientIp = req => {
+  if (process.env.TRUST_PROXY !== "0") {
+    const real = String(req.headers["x-real-ip"] || "").trim();
+    if (real) return real;
+    const hops = String(req.headers["x-forwarded-for"] || "").split(",").map(h => h.trim()).filter(Boolean);
+    if (hops.length) return hops[hops.length - 1];
+  }
+  return req.socket.remoteAddress;
+};
 
 // ───────────── upload ─────────────
 
@@ -180,6 +191,28 @@ function readBody(req) {
   });
 }
 
+// Extra protection on top of the UI escaping everything users type: only our own scripts run, images only from
+// Arweave (and the create form's local preview), styles and fonts only from us and Google Fonts. Connections may
+// go to any https/wss host because users can pick their own RPC under How It Works.
+const AR_HOSTS = "https://arweave.net https://*.arweave.net https://ar-io.dev https://*.ar-io.dev";
+const SECURITY_HEADERS = {
+  "content-security-policy": [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src https://fonts.gstatic.com",
+    `img-src 'self' data: blob: ${AR_HOSTS}`,
+    "connect-src 'self' https: wss:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "strict-origin-when-cross-origin",
+};
+
 function json(res, code, obj) {
   res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });
   res.end(JSON.stringify(obj));
@@ -203,7 +236,7 @@ http.createServer(async (req, res) => {
     const f = FILES[path];
     if (!f || (req.method !== "GET" && req.method !== "HEAD")) { res.writeHead(404, { "content-type": "text/plain" }); return res.end("not found"); }
     const body = readFileSync(join(ROOT, f[0])); // small files; read each time so a rebuild shows up without a restart
-    res.writeHead(200, { "content-type": f[1], "cache-control": f[2], "x-content-type-options": "nosniff" });
+    res.writeHead(200, { "content-type": f[1], "cache-control": f[2], ...SECURITY_HEADERS });
     res.end(req.method === "HEAD" ? undefined : body);
   } catch (e) {
     console.error(e);

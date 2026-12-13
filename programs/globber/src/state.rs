@@ -31,6 +31,10 @@ pub const MIN_VEST_CLIFF_SLOTS: u64 = 3 * 216_000;
 /// can double or crash the price after graduation, an easy pump-and-dump on followers (SPEC 15.4).
 pub const MIN_GRADUATION_TARGET: u64 = 7_000_000_000;
 
+/// Launch fee: 0.1 SOL (in lamports), paid by the creator at creation into the launch's fee vault and
+/// counted as earned (`fees_accrued`), so `sweep_fees` sends it to ops like the buy fees (SPEC 15.5).
+pub const LAUNCH_FEE: u64 = 100_000_000;
+
 /// Global config (SPEC 3.1). Changing it never affects existing launches.
 #[account]
 #[derive(InitSpace)]

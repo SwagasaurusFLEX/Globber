@@ -1001,6 +1001,7 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D23 | **Keeper alert** when a closed glob stays unrecorded or the open glob overruns, more than 10 slots. |
 | D24 | **Opening glob (v0.4):** at least 150 slots (~60 s), then q = 1/60 per slot, max 400 (~2 min 40 s; 3 min would need more than 400 and thin the SlotHashes margin, 7.1). It still opens at creation (David, 2026-12-12). |
 | D25 | **Creator allocation up to 50%**, a config value (the program allows up to 50%). |
+| D28 | **Launch fee 0.1 SOL**, a program constant (`LAUNCH_FEE`), earned at creation, swept to ops; pays for image hosting. Rent is never refunded. |
 | D27 | **Graduation target at least 7 SOL**, a program constant (`MIN_GRADUATION_TARGET`). UI default 20 SOL. Older launches under 7 SOL are flagged HIGH RISK in the UI. |
 | D26 | **Minimum lock: nothing unlocks until 3 days after graduation** (648,000 slots, program constant). **Creator burns** of the locked allocation, any time (`burn_allocation`). **Optional creator buy** in the launch transaction (client-side). |
 
@@ -1288,3 +1289,16 @@ After graduation the Raydium pool holds about L = raise − 0.18 SOL. Constant p
 - The UI shows the raise as a slider (7–200) plus a box (any amount), with a label (WILD under 10, LIVELY under 30,
   STEADY under 85, DEEP from 85) and a live line: what a 1 SOL buy does after graduation and what doubling costs.
 
+
+### 15.5 Launch fee: 0.1 SOL (2026-12-12)
+
+- **What:** `create_launch` moves `LAUNCH_FEE` = 0.1 SOL (a program constant) from the creator into the launch's
+  fee vault and sets `fees_accrued` to it. It is earned at once (never refundable) and `sweep_fees` sends it to ops
+  with the buy fees. The fee-vault invariant (balance above rent == `fees_accrued + fees_reserved`) still holds.
+- **Why:** David's decision. It pays for the launch's image and metadata hosting (Arweave, paid by Globber, not by
+  the creator) and is revenue. Rent deposits stay in the launch's accounts and are never refunded: those accounts
+  (globs, vaults, launch record) are kept for good.
+- **Cost of a launch (LiteSVM, measured):** 0.1 SOL fee + 0.01144 SOL rent + 0.00001 SOL signatures = 0.11145 SOL,
+  not counting an optional creator buy.
+- **Tests:** `launch_fee_is_charged_and_swept_to_ops` (exact cost breakdown, sweep to ops, a creator with rent but
+  not the fee is refused and nothing is created). Every other test's vault model starts with the fee in the vault.

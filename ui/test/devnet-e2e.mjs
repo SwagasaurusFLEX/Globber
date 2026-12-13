@@ -60,6 +60,13 @@ const created = await send("create_launch + creator buy", [
 ], [mint]);
 if (created.find(e => e.kind === "OrderPlaced")?.globId !== 0n) throw new Error("creator buy is not in the opening glob");
 let L = await launchState(launch);
+{ // Launch fee: 0.1 SOL, earned at creation; the creator buy's fee is only reserved until settlement.
+  const fv = await C.vault("fee_vault", launch), acc = await conn.getAccountInfo(fv);
+  const above = BigInt(acc.lamports - await conn.getMinimumBalanceForRentExemption(acc.data.length));
+  if (L.feesAccrued !== 100_000_000n) throw new Error(`launch fee: fees_accrued ${L.feesAccrued}`);
+  if (above !== L.feesAccrued + L.feesReserved) throw new Error(`fee vault ${above} != accrued + reserved`);
+  console.log("launch fee ok: 0.1 SOL earned, fee vault", C.sol(above), "SOL (incl. creator buy fee reserved)");
+}
 const meta = C.parseMintMetadata((await conn.getAccountInfo(mint.publicKey)).data);
 console.log("launch", launch.toBase58(), "meta", meta.name, meta.symbol, "q0", L.q0, "target", C.sol(L.graduationQuote - L.q0),
   "| creator buy in glob 0 | opening glob min/max", L.openMinSlots, L.openMaxSlots);

@@ -315,6 +315,16 @@ pub fn create_launch(ctx: Context<CreateLaunch>, args: CreateLaunchArgs) -> Resu
         band_bps: args.band_bps,
         opening_glob_close_by: now + cfg.opening_max_slots as u64 - 1,
     });
+
+    // Launch fee (SPEC 15.5): earned at once, kept in the fee vault until swept to ops.
+    system_program::transfer(
+        CpiContext::new(
+            ctx.accounts.system_program.key(),
+            system_program::Transfer { from: ctx.accounts.creator.to_account_info(), to: ctx.accounts.fee_vault.to_account_info() },
+        ),
+        LAUNCH_FEE,
+    )?;
+    ctx.accounts.launch.fees_accrued = LAUNCH_FEE;
     Ok(())
 }
 

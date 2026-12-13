@@ -42,6 +42,7 @@ impl Run {
             params: Some(ClearParams { graduation_quote: l.graduation_quote, band_bps: l.band_bps }),
             fee_bps: l.fee_bps,
             base_vault_initial: l.base_vault_amount,
+            fees_charged: LAUNCH_FEE,
             ..Default::default()
         };
         let keeper = Keypair::new();
@@ -995,4 +996,40 @@ fn account_sizes_and_config_migration() {
     env.create_launch(85 * SOL, 0).unwrap();
     let l = env.launch_acc();
     assert_eq!((l.open_min_slots, l.open_max_slots), (25, 150));
+}
+
+#[test]
+fn launch_fee_is_charged_and_swept_to_ops() {
+    let mut env = Env::new(Cfg::default(), 2);
+    let c0 = env.lamports(&env.creator.pubkey());
+    env.create_launch_vesting(10 * SOL, 0, 1_000, CLIFF, 1_000).unwrap();
+    let c1 = env.lamports(&env.creator.pubkey());
+
+    // The fee sits in the fee vault above rent, already earned.
+    assert_eq!(env.rent_free(&env.fee_vault()), LAUNCH_FEE);
+    let l = env.launch_acc();
+    assert_eq!((l.fees_accrued, l.fees_reserved), (LAUNCH_FEE, 0));
+
+    // The creator paid exactly: the fee + every new account's rent + signature fees.
+    let created = [env.mint, env.launch, env.quote_vault(), env.fee_vault(), env.base_vault(), env.pool_vault(), env.vesting_vault()];
+    let deposits: u64 = created.iter().map(|a| env.lamports(a)).sum();
+    let sig_fees = c0 - c1 - deposits;
+    assert!(sig_fees <= 20_000, "unexpected extra cost {sig_fees}");
+    println!("launch cost: {} lamports = fee {} + rent {} + signatures {}", c0 - c1, LAUNCH_FEE, deposits - LAUNCH_FEE, sig_fees);
+
+    // Anyone can sweep it to ops.
+    let ops0 = env.lamports(&env.ops);
+    let ix = env.ix_sweep();
+    let u = env.users[0].insecure_clone();
+    env.send(&[ix], &[&u]).unwrap();
+    assert_eq!(env.lamports(&env.ops), ops0 + LAUNCH_FEE);
+    assert_eq!(env.rent_free(&env.fee_vault()), 0);
+
+    // A creator who can cover the rent but not the fee is refused, and nothing is created.
+    let poor = Keypair::new();
+    let rent_only = deposits - LAUNCH_FEE + 20_000;
+    env.svm.set_account(poor.pubkey(), solana_account::Account { lamports: rent_only, ..Default::default() }).unwrap();
+    env.creator = poor;
+    assert!(env.create_launch_vesting(10 * SOL, 0, 1_000, CLIFF, 1_000).is_err());
+    assert_eq!(env.lamports(&env.launch), 0);
 }

@@ -645,6 +645,9 @@ pub struct ModelOrder {
     pub fee: u64,
 }
 
+/// The program's launch fee (state.rs LAUNCH_FEE): 0.1 SOL into the fee vault at creation, earned at once.
+pub const LAUNCH_FEE: u64 = 100_000_000;
+
 /// Tracks expected balances using the pure math crate, independently of the program's own counters.
 #[derive(Default)]
 pub struct Model {

@@ -2,14 +2,12 @@
   "name": "globber-server",
   "private": true,
   "type": "module",
-  "description": "Serves the Globber UI and uploads coin images + metadata to Arweave (ArDrive Turbo), paid by Globber.",
+  "description": "Serves the Globber UI and uploads coin images + metadata to IPFS (Filebase), paid by Globber.",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "takedown": "node --env-file-if-exists=.env takedown.mjs"
   },
   "engines": {
-    "node": ">=18"
-  },
-  "dependencies": {
-    "@ardrive/turbo-sdk": "^2.2.0"
+    "node": ">=22.9"
   }
 }

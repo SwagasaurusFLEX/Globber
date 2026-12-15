@@ -1,87 +1,42 @@
-// Globber site server: serves the static UI and uploads coin images + metadata to Arweave through ArDrive Turbo,
-// paid by Globber (the 0.1 SOL launch fee covers it). One service: the page and /api/upload share an origin.
+// Globber site server: serves the static UI and uploads coin images + metadata to IPFS through Filebase, paid by
+// Globber (the 0.1 SOL launch fee covers it). One service: the page and /api/upload share an origin.
+// Images are removable: deleting the object from the bucket unpins it (server/takedown.mjs).
 //
 // Env:
 //   PORT               default 8137
 //   HOST               default 127.0.0.1 (the Dockerfile sets 0.0.0.0)
-//   NETWORK            devnet (default: Turbo's sandbox, files purged after ~3 days, read from ar-io.dev)
-//                      or mainnet (permanent Arweave, read from arweave.net)
-//   UPLOADER_KEY       the uploader wallet's secret key: a JSON byte array or base58. Or:
-//   UPLOADER_KEY_FILE  path to a Solana keypair JSON file.
-// Without a key the site still works; /api/upload answers 503.
+//   NETWORK            devnet (default) or mainnet; only reported by /api/health
+//   FILEBASE_KEY, FILEBASE_SECRET, FILEBASE_BUCKET, FILEBASE_GATEWAY   see filebase.mjs
+// Without the Filebase settings the site still works; /api/upload answers 503.
+// Locally: npm start reads server/.env (never committed).
 
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TurboFactory } from "@ardrive/turbo-sdk/node";
-
-// Base58 (Bitcoin alphabet), for Solana secret keys. Small enough to keep here instead of another dependency.
-const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const bs58 = {
-  encode(bytes) {
-    let n = 0n; for (const x of bytes) n = n * 256n + BigInt(x);
-    let s = ""; while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
-    for (const x of bytes) { if (x) break; s = "1" + s; }
-    return s;
-  },
-  decode(str) {
-    let n = 0n; for (const c of str) { const i = B58.indexOf(c); if (i < 0) throw new Error("not base58"); n = n * 58n + BigInt(i); }
-    const out = []; while (n > 0n) { out.unshift(Number(n % 256n)); n /= 256n; }
-    for (const c of str) { if (c !== "1") break; out.unshift(0); }
-    return Uint8Array.from(out);
-  },
-};
+import { fromEnv } from "./filebase.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = +(process.env.PORT || 8137);
 const HOST = process.env.HOST || "127.0.0.1";
 const NETWORK = process.env.NETWORK === "mainnet" ? "mainnet" : "devnet";
-const GATEWAY = NETWORK === "mainnet" ? "https://arweave.net" : "https://ar-io.dev";
 
 // ───────────── limits ─────────────
 
-const MAX_IMAGE = 100 * 1024; // each file stays under Turbo's 105 KiB free size
+const MAX_IMAGE = 100 * 1024; // small coin images keep the free storage and bandwidth far from their limits
 const MAX_PX = 512; // the coin image must be at most 512×512 pixels (uploaded exactly as given, never resized)
 const MAX_BODY = 160 * 1024; // one base64 image + text
 const PER_IP = { n: 6, ms: 10 * 60_000 }; // 6 uploads per IP per 10 minutes
 const GLOBAL = { n: 200, ms: 60 * 60_000 }; // 200 uploads per hour in total
 
-// ───────────── Turbo ─────────────
+// ───────────── Filebase ─────────────
 
-function loadKey() {
-  let raw = process.env.UPLOADER_KEY;
-  if (!raw && process.env.UPLOADER_KEY_FILE) raw = readFileSync(process.env.UPLOADER_KEY_FILE, "utf8");
-  if (!raw) return null;
-  raw = raw.trim();
-  const bytes = raw.startsWith("[") ? Uint8Array.from(JSON.parse(raw)) : bs58.decode(raw);
-  if (bytes.length !== 64) throw new Error("UPLOADER key must be a 64-byte Solana secret key");
-  return bs58.encode(bytes);
-}
+let fb = null;
+try { fb = fromEnv(); } catch (e) { console.error("filebase settings not usable:", e.message); }
+if (fb) console.log(`uploads on: filebase bucket ${fb.bucket}, served from ${fb.gateway}`);
+else console.log("uploads off: no FILEBASE_* settings");
 
-let turbo = null;
-try {
-  const privateKey = loadKey();
-  if (privateKey) {
-    turbo = TurboFactory.authenticated({
-      privateKey, token: "solana",
-      ...(NETWORK === "devnet" && {
-        gatewayUrl: "https://api.devnet.solana.com",
-        paymentServiceConfig: { url: "https://payment.services.ar-io.dev" },
-        uploadServiceConfig: { url: "https://upload.services.ar-io.dev" },
-      }),
-    });
-  }
-} catch (e) {
-  console.error("uploader key not usable:", e.message);
-}
-if (turbo) console.log(`uploads on (${NETWORK}) as`, await turbo.signer.getNativeAddress());
-else console.log("uploads off: no UPLOADER_KEY / UPLOADER_KEY_FILE");
-
-async function put(data, type) {
-  const r = await turbo.upload({ data, signal: AbortSignal.timeout(30_000), dataItemOpts: { tags: [{ name: "Content-Type", value: type }, { name: "App-Name", value: "Globber" }] } });
-  return `${GATEWAY}/${r.id}`;
-}
+const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
 // ───────────── image checks ─────────────
 
@@ -125,18 +80,22 @@ const link = v => { const s = text(v, 200); return /^https?:\/\/[^\s"'<>]+$/.tes
 
 // ───────────── rate limits ─────────────
 
-const hits = new Map(); // ip -> [times]
-let globalHits = [];
-function allow(ip) {
-  const now = Date.now();
-  globalHits = globalHits.filter(t => now - t < GLOBAL.ms);
-  const mine = (hits.get(ip) || []).filter(t => now - t < PER_IP.ms);
-  if (mine.length >= PER_IP.n || globalHits.length >= GLOBAL.n) { hits.set(ip, mine); return false; }
-  mine.push(now); globalHits.push(now); hits.set(ip, mine);
-  if (hits.size > 10_000) for (const [k, v] of hits) if (!v.some(t => now - t < PER_IP.ms)) hits.delete(k);
-  return true;
+/** A sliding-window counter: `take(key)` is false once `key` used its n hits in the last `ms`. */
+function limiter({ n, ms }) {
+  const hits = new Map();
+  return {
+    take(key) {
+      const now = Date.now();
+      const mine = (hits.get(key) || []).filter(t => now - t < ms);
+      if (mine.length >= n) { hits.set(key, mine); return false; }
+      mine.push(now); hits.set(key, mine);
+      if (hits.size > 10_000) for (const [k, v] of hits) if (!v.some(t => now - t < ms)) hits.delete(k);
+      return true;
+    },
+  };
 }
-// Railway puts the client first in X-Forwarded-For; locally it's the socket.
+const byIp = limiter(PER_IP), overall = limiter(GLOBAL);
+
 // The client's IP, for rate limiting. Behind Railway's edge proxy: X-Real-IP, which the edge overwrites on every
 // request. Otherwise the LAST X-Forwarded-For entry (added by the proxy in front of us); never the first, which
 // the sender writes and can fake. TRUST_PROXY=0 (no proxy in front) uses the connection's own address.
@@ -153,16 +112,17 @@ const clientIp = req => {
 // ───────────── upload ─────────────
 
 async function upload(req, res) {
-  if (!turbo) return json(res, 503, { error: "image upload is not available right now" });
-  if (!allow(clientIp(req))) return json(res, 429, { error: "too many uploads, try again in a few minutes" });
+  if (!fb) return json(res, 503, { error: "image upload is not available right now" });
+  if (!byIp.take(clientIp(req))) return json(res, 429, { error: "too many uploads, try again in a few minutes" });
   let body;
   try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { error: e.message === "too big" ? "upload too big" : "bad request" }); }
   let img;
   try { img = checkImage(body.image); } catch (e) { return json(res, 400, { error: e.message }); }
   const name = text(body.name, 32), symbol = text(body.symbol, 10);
   if (!name || !symbol) return json(res, 400, { error: "name and ticker required" });
+  if (!overall.take("all")) return json(res, 429, { error: "uploads are busy, try again in a few minutes" });
   try {
-    const image = await put(img.b, img.type);
+    const im = await fb.put(img.b, img.type, EXT[img.type]), image = im.url;
     // Token metadata JSON in the common shape wallets and explorers read (name, symbol, description, image),
     // plus the links the Globber page shows.
     const meta = {
@@ -173,11 +133,12 @@ async function upload(req, res) {
       properties: { files: [{ uri: image, type: img.type }], category: "image" },
       createdOn: "Globber",
     };
-    const uri = await put(Buffer.from(JSON.stringify(meta)), "application/json");
-    console.log("uploaded", symbol, uri);
+    const js = await fb.put(Buffer.from(JSON.stringify(meta)), "application/json", "json"), uri = js.url;
+    // Logged so a coin can be traced to its objects for a takedown (takedown.mjs also finds them by link).
+    console.log("uploaded", symbol, "meta", js.key, js.cid, "image", im.key, im.cid, "ip", clientIp(req));
     json(res, 200, { uri, image });
   } catch (e) {
-    console.error("upload failed:", e.message);
+    console.error("upload failed:", e.message, e.cause?.code || e.cause?.message || "");
     json(res, 502, { error: "the image host didn't accept the upload, try again" });
   }
 }
@@ -192,16 +153,16 @@ function readBody(req) {
 }
 
 // Extra protection on top of the UI escaping everything users type: only our own scripts run, images only from
-// Arweave (and the create form's local preview), styles and fonts only from us and Google Fonts. Connections may
+// our Filebase gateway (and the create form's local preview), styles and fonts only from us and Google Fonts. Connections may
 // go to any https/wss host because users can pick their own RPC under How It Works.
-const AR_HOSTS = "https://arweave.net https://*.arweave.net https://ar-io.dev https://*.ar-io.dev";
+const IMG_HOSTS = fb ? `https://${fb.gateway}` : "";
 const SECURITY_HEADERS = {
   "content-security-policy": [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
-    `img-src 'self' data: blob: ${AR_HOSTS}`,
+    `img-src 'self' data: blob: ${IMG_HOSTS}`.trim(),
     "connect-src 'self' https: wss:",
     "object-src 'none'",
     "base-uri 'none'",
@@ -232,7 +193,7 @@ http.createServer(async (req, res) => {
   try {
     const path = new URL(req.url, "http://x").pathname;
     if (path === "/api/upload" && req.method === "POST") return await upload(req, res);
-    if (path === "/api/health") return json(res, 200, { ok: true, network: NETWORK, uploads: !!turbo });
+    if (path === "/api/health") return json(res, 200, { ok: true, network: NETWORK, uploads: !!fb });
     const f = FILES[path];
     if (!f || (req.method !== "GET" && req.method !== "HEAD")) { res.writeHead(404, { "content-type": "text/plain" }); return res.end("not found"); }
     const body = readFileSync(join(ROOT, f[0])); // small files; read each time so a rebuild shows up without a restart

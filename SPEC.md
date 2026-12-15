@@ -1313,7 +1313,7 @@ After graduation the Raydium pool holds about L = raise − 0.18 SOL. Constant p
 - **What:** `create_launch` moves `LAUNCH_FEE` = 0.1 SOL (a program constant) from the creator into the launch's
   fee vault and sets `fees_accrued` to it. It is earned at once (never refundable) and `sweep_fees` sends it to ops
   with the buy fees. The fee-vault invariant (balance above rent == `fees_accrued + fees_reserved`) still holds.
-- **Why:** David's decision. It pays for the launch's image and metadata hosting (Arweave, paid by Globber, not by
+- **Why:** David's decision. It pays for the launch's image and metadata hosting (IPFS through Filebase, paid by Globber, not by
   the creator) and is revenue. Rent deposits stay in the launch's accounts and are never refunded: those accounts
   (globs, vaults, launch record) are kept for good.
 - **Cost of a launch (LiteSVM, measured):** 0.1 SOL fee + 0.01144 SOL rent + 0.00001 SOL signatures = 0.11145 SOL,

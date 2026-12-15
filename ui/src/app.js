@@ -56,20 +56,23 @@ let gen = 0; // bumps on every navigation, so stale async work can stop
 
 const localMeta = mint => { try { return JSON.parse(localStorage.getItem("globber:meta:" + mint) || "null"); } catch { return null; } };
 
-// Coin image, description and links live on Arweave; the coin's on-chain metadata URI points at the JSON.
-// Only Arweave gateway links of the exact id shape are used (they go into CSS url() and fetch()).
-const AR_LINK = /^https:\/\/(arweave\.net|ar-io\.dev)\/[A-Za-z0-9_-]{43}$/;
+// Coin image, description and links live on IPFS (Filebase); the coin's on-chain metadata URI points at the JSON.
+// Only links on Globber's own gateway, with an exact CID shape, are used (they go into CSS url() and fetch()).
+// That gateway serves only files in Globber's bucket, so a taken-down file stops showing. Must match the server's
+// FILEBASE_GATEWAY.
+const IPFS_GATEWAY = "surviving-silver-krill.myfilebase.com";
+const META_LINK = new RegExp(`^https://${IPFS_GATEWAY.replaceAll(".", "\\.")}/ipfs/(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{58})$`);
 const okLink = v => (typeof v === "string" && /^https?:\/\/[^\s"'<>()\\]+$/.test(v) ? v : "");
 const remote = new Map(); // uri -> meta | "loading" | null
 let redrawSoon = false;
 function remoteMeta(uri) {
-  if (!AR_LINK.test(uri || "")) return null;
+  if (!META_LINK.test(uri || "")) return null;
   const v = remote.get(uri);
   if (v !== undefined) return v === "loading" ? null : v;
   remote.set(uri, "loading");
   fetch(uri).then(r => r.json()).then(j => {
     remote.set(uri, {
-      img: AR_LINK.test(j.image) ? j.image : null,
+      img: META_LINK.test(j.image) ? j.image : null,
       desc: typeof j.description === "string" ? j.description.slice(0, 280) : "",
       x: okLink(j.twitter), tg: okLink(j.telegram), web: okLink(j.website),
     });
@@ -79,7 +82,7 @@ function remoteMeta(uri) {
   }).catch(() => remote.set(uri, null));
   return null;
 }
-/** Arweave metadata first; the creator's own browser copy for launches made before uploads existed. */
+/** IPFS metadata first; the creator's own browser copy for launches made before uploads existed. */
 const coinMeta = (mint, meta) => remoteMeta(meta?.uri) || localMeta(mint.toBase58());
 
 // ───────────── toasts ─────────────
@@ -681,11 +684,11 @@ async function placeOrder() {
 
 const TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const IMG_PX = 512; // the coin image must be at most 512×512 pixels; it's uploaded exactly as given, never resized
-const IMG_BYTES = 100 * 1024; // and at most 100 KB (the upload server's limit, inside Arweave/Turbo's free size)
+const IMG_BYTES = 100 * 1024; // and at most 100 KB (the upload server's limit)
 const picked = { img: null };
 const readUrl = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
 
-/** Upload the image and the metadata JSON to Arweave through the site's server. Returns the metadata URI. */
+/** Upload the image and the metadata JSON to IPFS through the site's server. Returns the metadata URI. */
 async function uploadMeta(f) {
   let r;
   try {
@@ -693,7 +696,7 @@ async function uploadMeta(f) {
       body: JSON.stringify({ image: f.img.slice(f.img.indexOf(",") + 1), name: f.name, symbol: f.symbol, description: f.desc, twitter: f.x, telegram: f.tg, website: f.web }) });
   } catch { throw new Error("couldn't reach the image upload, check your connection"); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || !AR_LINK.test(j.uri || "")) throw new Error(j.error || `image upload failed (${r.status})`);
+  if (!r.ok || !META_LINK.test(j.uri || "")) throw new Error(j.error || `image upload failed (${r.status})`);
   return j.uri;
 }
 
@@ -793,7 +796,7 @@ async function createLaunch() {
   const buy = parseUnits($("c-buy").value || "0", 9);
   if (buy == null || (buy > 0n && buy < cfg.minOrderQuote)) return (e.textContent = `// buy at launch: 0, or at least ${fmtUnits(cfg.minOrderQuote, 9)} SOL`);
   const burnPct = alloc > 0 ? BigInt(+$("c-burn-pct").value) : 0n;
-  // Image, description and links go to Arweave first; the returned link is written into the coin.
+  // Image, description and links go to IPFS first; the returned link is written into the coin.
   const meta = { img: picked.img, desc: $("c-desc").value.trim(), x: $("c-x").value.trim(), tg: $("c-tg").value.trim(), web: $("c-web").value.trim() };
   e.textContent = "// uploading image…";
   let uri;
@@ -803,7 +806,7 @@ async function createLaunch() {
   const mint = await Keypair.generate();
   const p = { name, symbol, uri, totalSupply: supply, graduationTarget: tgt, priceMultipleBps: mult, creatorAllocBps: alloc,
     vestCliffSlots: alloc ? days(cliff) : 0n, vestDurationSlots: alloc ? days(vest) : 0n, bandBps: band };
-  // Also keep a local copy keyed by mint, so the page shows it at once (before the Arweave read).
+  // Also keep a local copy keyed by mint, so the page shows it at once (before the IPFS read).
   try { localStorage.setItem("globber:meta:" + mint.publicKey.toBase58(), JSON.stringify(meta)); } catch {}
   // One transaction: create, then (optional) the creator's buy into the opening glob, then (optional) burn the
   // whole allocation. All or nothing.

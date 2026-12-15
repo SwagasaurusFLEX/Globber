@@ -146,8 +146,18 @@ mod tests {
         assert_eq!(f.quote_refund, b - c.buy_eff);
         assert!(f.fee_refund <= fee && f.fee_refund >= fee * (b - c.buy_eff) / b - 1);
         assert_eq!(buy_fees_earned(&c, fee) + f.fee_refund, fee);
-        // A graduated curve accepts no further globs.
-        assert_eq!(clear(c.curve_after, p, SOL, 0), Err(MathError::AlreadyGraduated));
+        // A curve sitting on the target (a reopened launch, see reopen_curve): buys alone fill nothing and
+        // graduate again, everything refunded; sells clear as usual and move it back below the target.
+        let again = clear(c.curve_after, p, SOL, 0).unwrap();
+        assert!(again.graduates());
+        assert_eq!((again.buy_eff, again.tokens_to_buyers), (0, 0));
+        assert_eq!(again.curve_after, c.curve_after);
+        let sold = clear(c.curve_after, p, 0, MTOK).unwrap();
+        assert!(!sold.graduates());
+        assert!(sold.curve_after.quote < 105 * SOL && sold.quote_to_sellers > 0);
+        // A curve past the target is invalid.
+        let past = Curve { quote: 105 * SOL + 1, base: c.curve_after.base };
+        assert_eq!(clear(past, p, SOL, 0), Err(MathError::AlreadyGraduated));
     }
 
     /// SPEC 3.3 example: N = 1B tokens, G = 85 SOL, M = 3x.

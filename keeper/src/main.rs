@@ -4,7 +4,8 @@
 //!   1. records each launch's closed glob (`record_glob`), which also closes the open glob if it is due,
 //!   2. raises an ALERT if a closed glob stays unrecorded, or the open glob overruns, by more than
 //!      `ALERT_SLOTS` (orders still work then, but the open glob runs long),
-//!   3. graduates any launch whose graduation glob has closed (`graduate`),
+//!   3. graduates any launch whose graduation glob has closed (`graduate`); if that keeps failing, raises an
+//!      ALERT, and after `REOPEN_AFTER_SLOTS` (~1 day) reopens normal trading (`reopen_curve`),
 //!   4. delivers every order in a recorded glob (`claim`, several per transaction; if a bundle is refused,
 //!      one at a time, and a claim that fails on its own is set aside for `PARK_SLOTS`).
 //!
@@ -47,7 +48,12 @@ struct Keeper {
     raydium: Raydium,
     /// Order account -> slot until which its claim is skipped.
     parked: RefCell<HashMap<Pubkey, u64>>,
+    /// Launch -> slot of the last "graduate keeps failing" ALERT, so it's raised about once a minute, not every pass.
+    grad_alerted: RefCell<HashMap<Pubkey, u64>>,
 }
+
+/// Slots (~1 minute) between repeated ALERTs for a launch whose graduation keeps failing.
+const GRAD_ALERT_EVERY: u64 = 150;
 
 impl Keeper {
     /// Accounts of one type, v0.3 size only (older accounts left on the cluster are skipped).
@@ -73,12 +79,12 @@ impl Keeper {
     /// `confirm = false` (records and claims) doesn't wait for confirmation, so one slow confirmation never
     /// holds up the next glob. A duplicate from the next pass fails harmlessly (preflight, or on-chain at worst).
     fn send(&self, what: &str, ixs: &[Instruction], cu: u32, confirm: bool) -> bool {
-        self.try_send(what, ixs, cu, confirm).is_ok()
+        self.try_send(what, ixs, cu, confirm, true).is_ok()
     }
 
     /// As `send`; on failure returns the error, and whether the program itself refused it (preflight) as
     /// opposed to the RPC or network failing.
-    fn try_send(&self, what: &str, ixs: &[Instruction], cu: u32, confirm: bool) -> Result<(), (String, bool)> {
+    fn try_send(&self, what: &str, ixs: &[Instruction], cu: u32, confirm: bool, log: bool) -> Result<(), (String, bool)> {
         let mut all = vec![compute_limit(cu)];
         all.extend_from_slice(ixs);
         let bh = match self.rpc.get_latest_blockhash() {
@@ -98,7 +104,7 @@ impl Keeper {
             Err(e) => {
                 let msg = e.to_string();
                 // Expected races: the glob hasn't closed yet, or someone else got there first.
-                if !msg.contains("GlobStillOpen") && !msg.contains("WrongGlob") && !msg.contains("AccountNotInitialized") {
+                if log && !msg.contains("GlobStillOpen") && !msg.contains("WrongGlob") && !msg.contains("AccountNotInitialized") {
                     eprintln!("{what}: {}", msg.lines().next().unwrap_or(""));
                 }
                 let refused = msg.contains("simulation failed") || msg.contains("Error processing Instruction");
@@ -141,9 +147,28 @@ impl Keeper {
                     l.open_glob_id, l.open_slot
                 );
             }
-            // 3. Graduate once the graduation glob has closed.
+            // 3. Graduate once the graduation glob has closed. If graduate keeps failing (Raydium disabled pool
+            //    creation, changed its program, ...), ALERT; after a day stuck, reopen normal trading (SPEC 8.5).
             if l.status == 1 && !l.open_live {
-                self.send(&format!("graduate {key}"), &[ix_graduate(&self.wallet.pubkey(), key, &l.mint, &self.raydium)], 400_000, true);
+                let reopen_at = l.graduated_slot.saturating_add(REOPEN_AFTER_SLOTS);
+                if slot >= reopen_at {
+                    eprintln!("ALERT {key}: graduation failed for a day (since slot {}); reopening trading", l.graduated_slot);
+                    if self.send(&format!("reopen_curve {key}"), &[ix_reopen_curve(key)], 50_000, true) {
+                        self.grad_alerted.borrow_mut().remove(key);
+                    }
+                } else if let Err((msg, refused)) =
+                    self.try_send(&format!("graduate {key}"), &[ix_graduate(&self.wallet.pubkey(), key, &l.mint, &self.raydium)], 400_000, true, false)
+                {
+                    let last = self.grad_alerted.borrow().get(key).copied();
+                    if refused && last.is_none_or(|s| slot >= s + GRAD_ALERT_EVERY) {
+                        let reason = msg.lines().find(|x| x.contains("Error Message") || x.contains("error")).unwrap_or("").trim();
+                        eprintln!(
+                            "ALERT {key}: graduate keeps failing ({} slots in Graduating; trading reopens at slot {reopen_at}): {reason}",
+                            slot.saturating_sub(l.graduated_slot)
+                        );
+                        self.grad_alerted.borrow_mut().insert(*key, slot);
+                    }
+                }
             }
         }
 
@@ -187,13 +212,13 @@ impl Keeper {
                 // If the program refuses the bundle, one claim in it is bad: deliver the rest one at a time,
                 // and set aside any that fail alone. The keeper never creates token accounts for owners
                 // (someone could close and reopen theirs to farm the keeper's rent).
-                if let Err((msg, true)) = self.try_send(&what, &ixs, 1_000_000, false) {
+                if let Err((msg, true)) = self.try_send(&what, &ixs, 1_000_000, false, true) {
                     if chunk.len() == 1 {
                         self.park(&chunk[0].0, slot, &msg);
                         continue;
                     }
                     for (key, ix) in chunk {
-                        if let Err((msg, true)) = self.try_send(&format!("claim order {key}"), std::slice::from_ref(ix), 300_000, false) {
+                        if let Err((msg, true)) = self.try_send(&format!("claim order {key}"), std::slice::from_ref(ix), 300_000, false, true) {
                             self.park(key, slot, &msg);
                         }
                     }
@@ -217,7 +242,7 @@ fn main() {
     let interval = arg("--interval-ms").map(|v| v.parse().expect("--interval-ms")).unwrap_or(400u64);
     let (rpc, wallet, devnet) = connect(&config);
     println!("program: {PROGRAM_ID}; Raydium: {}", if devnet { "devnet" } else { "mainnet IDs (localnet clone)" });
-    let keeper = Keeper { rpc, wallet, raydium: raydium_for(devnet), parked: RefCell::new(HashMap::new()) };
+    let keeper = Keeper { rpc, wallet, raydium: raydium_for(devnet), parked: RefCell::new(HashMap::new()), grad_alerted: RefCell::new(HashMap::new()) };
     loop {
         keeper.pass();
         if once {

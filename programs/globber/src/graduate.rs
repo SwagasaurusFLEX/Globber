@@ -445,3 +445,34 @@ pub fn burn_allocation(ctx: Context<BurnAllocation>, amount: u64) -> Result<()> 
     emit!(AllocationBurned { launch: a.launch.key(), amount, creator_alloc: a.launch.creator_alloc });
     Ok(())
 }
+
+// ───────────── reopen_curve (SPEC 8.5) ─────────────
+
+#[event]
+pub struct CurveReopened {
+    pub launch: Pubkey,
+    /// When it entered Graduating, and when trading reopened.
+    pub graduating_slot: u64,
+    pub slot: u64,
+}
+
+#[derive(Accounts)]
+pub struct ReopenCurve<'info> {
+    #[account(mut, seeds = [LAUNCH_SEED, launch.mint.as_ref()], bump = launch.bump)]
+    pub launch: Box<Account<'info, Launch>>,
+}
+
+/// Permissionless escape hatch: a launch stuck in Graduating for `REOPEN_AFTER_SLOTS` (graduate keeps failing)
+/// goes back to normal curve trading. Nothing else changes: the curve, vaults, fees and unclaimed orders are as
+/// they were. Buys that reach the target again send it back to Graduating, which restarts the timer.
+pub fn reopen_curve(ctx: Context<ReopenCurve>) -> Result<()> {
+    let l = &mut ctx.accounts.launch;
+    require!(l.status == LaunchStatus::Graduating, GlobberError::NotGraduating);
+    let now = Clock::get()?.slot;
+    let due = l.graduated_slot.checked_add(REOPEN_AFTER_SLOTS).ok_or(GlobberError::Overflow)?;
+    require!(now >= due, GlobberError::ReopenTooEarly);
+    l.status = LaunchStatus::Curve;
+    emit!(CurveReopened { launch: l.key(), graduating_slot: l.graduated_slot, slot: now });
+    l.graduated_slot = 0;
+    Ok(())
+}

@@ -1152,3 +1152,138 @@ fn prefunding_every_graduation_address_cannot_block_it() {
     assert_eq!(r.env.lamports(&r.env.grad_wsol()), 0);
     assert_eq!(r.env.lamports(&r.env.pool_authority()), 0, "pre-funded Raydium rent swept back to the vault");
 }
+
+// ───────────── reopen_curve: a launch stuck in Graduating reopens normal trading (SPEC 8.5) ─────────────
+
+fn reopen(r: &mut Run) -> Result<(), String> {
+    let k = r.keeper.insecure_clone();
+    let ix = r.env.ix_reopen_curve();
+    r.env.send(&[ix], &[&k])
+}
+
+fn try_graduate(r: &mut Run) -> Result<(), String> {
+    let k = r.keeper.insecure_clone();
+    let ix = r.env.ix_graduate(&k.pubkey());
+    r.env.send(&[ix], &[&k])
+}
+
+/// One glob of sells only (the biggest holder sells a third), settled and claimed.
+fn sell_glob(r: &mut Run) {
+    let seller = (0..8).max_by_key(|u| r.holdings.get(u).copied().unwrap_or(0)).unwrap();
+    let amount = r.holdings[&seller] / 3;
+    assert!(amount > 0, "someone holds tokens");
+    r.env.goto(r.env.slot() + 1);
+    r.place(seller, false, amount, None).unwrap();
+    r.env.goto(r.env.slot() + 40);
+    r.flush();
+    r.claim_all();
+}
+
+/// Trade both ways (mostly buys) until the launch reaches its target again; every step checks the vaults.
+fn trade_until_graduating(r: &mut Run, seed: u64) {
+    let mut rng = Rng(seed);
+    let mut steps = 0;
+    while r.env.launch_acc().status == 0 {
+        steps += 1;
+        assert!(steps < 500, "never reached the target again");
+        r.env.goto(r.env.slot() + rng.range(1, 4));
+        let user = rng.range(0, 6) as usize;
+        let held = r.holdings.get(&user).copied().unwrap_or(0);
+        if rng.range(0, 3) == 0 && held > 0 {
+            let _ = r.place(user, false, held / 2, None);
+        } else {
+            let _ = r.place(user, true, rng.range(SOL / 2, 2 * SOL), None);
+        }
+        r.env.goto(r.env.slot() + 3);
+        r.flush();
+        r.claim_all();
+    }
+    r.env.goto(r.env.slot() + 3);
+    r.flush();
+    r.claim_all();
+}
+
+#[test]
+fn stuck_graduation_reopens_trading_after_a_day() {
+    let mut r = run_to_graduating(7 * SOL);
+    let l = r.env.launch_acc();
+    assert_eq!(l.status, 1, "Graduating");
+    let gs = l.graduated_slot;
+    assert!(gs > 0, "the slot it entered Graduating is stored");
+    // Raydium turns pool creation off: graduate fails, and keeps failing.
+    r.env.set_raydium_create_disabled(true);
+    let e = try_graduate(&mut r).unwrap_err();
+    assert!(e.contains("AmmCreateDisabled"), "{e}");
+    assert_eq!(r.env.launch_acc().status, 1);
+    // No trading while Graduating, and no reopening before a full day.
+    let e = r.place(0, true, SOL, None).unwrap_err();
+    assert!(e.contains("NotCurvePhase"), "{e}");
+    r.env.goto(gs + REOPEN_AFTER_SLOTS - 1);
+    let e = reopen(&mut r).unwrap_err();
+    assert!(e.contains("ReopenTooEarly"), "{e}");
+    assert_eq!(r.env.launch_acc().status, 1);
+    // A day later anyone can reopen it. Nothing but the status changes.
+    r.env.goto(gs + REOPEN_AFTER_SLOTS);
+    let before = r.env.launch_acc();
+    reopen(&mut r).unwrap();
+    let l = r.env.launch_acc();
+    assert_eq!(l.status, 0, "Curve again");
+    assert_eq!((l.curve_quote, l.curve_base, l.fees_accrued, l.fees_reserved), (before.curve_quote, before.curve_base, before.fees_accrued, before.fees_reserved));
+    assert_eq!(l.curve_quote, l.graduation_quote, "the curve sits exactly on the target");
+    assert_vaults(&r.env, &r.m, "reopen");
+    // Reopening twice is refused (it's not Graduating any more).
+    assert!(reopen(&mut r).unwrap_err().contains("NotGraduating"));
+    // Trading works both ways: sells move it below the target...
+    sell_glob(&mut r);
+    let l = r.env.launch_acc();
+    assert_eq!(l.status, 0);
+    assert!(l.curve_quote < l.graduation_quote);
+    // ...and buys and sells take it back to the target, which restarts the timer.
+    trade_until_graduating(&mut r, 0xd1b54a32d192ed03);
+    let gs2 = r.env.launch_acc().graduated_slot;
+    assert!(gs2 >= gs + REOPEN_AFTER_SLOTS, "timer restarted at {gs2}");
+    // Raydium is back: graduation succeeds as usual, pool share exactly the target.
+    r.env.set_raydium_create_disabled(false);
+    r.graduate();
+    let g = r.env.launch_acc();
+    assert_eq!(g.pool_quote_in + g.pool_costs, 7 * SOL, "pool share");
+    r.claim_all();
+    assert!(reopen(&mut r).unwrap_err().contains("NotGraduating"), "a graduated launch can't reopen");
+}
+
+#[test]
+fn second_failed_graduation_reopens_again() {
+    let mut r = run_to_graduating(7 * SOL);
+    let gs = r.env.launch_acc().graduated_slot;
+    r.env.set_raydium_create_disabled(true);
+    assert!(try_graduate(&mut r).is_err());
+    r.env.goto(gs + REOPEN_AFTER_SLOTS);
+    reopen(&mut r).unwrap();
+    // Buys alone at the target: nothing fills, every buyer is refunded in full (checked by the model in
+    // claim_all), and it's Graduating again with a fresh timer.
+    let q = r.env.launch_acc().curve_quote;
+    r.env.goto(r.env.slot() + 1);
+    r.place(1, true, SOL, None).unwrap();
+    r.place(2, true, 2 * SOL, None).unwrap();
+    r.env.goto(r.env.slot() + 40);
+    r.flush();
+    r.claim_all();
+    let l = r.env.launch_acc();
+    assert_eq!(l.status, 1, "Graduating again");
+    assert_eq!(l.curve_quote, q, "no buys filled");
+    let gs2 = l.graduated_slot;
+    assert!(gs2 > gs + REOPEN_AFTER_SLOTS);
+    // Graduation fails again; the second timer runs from the second entry.
+    assert!(try_graduate(&mut r).unwrap_err().contains("AmmCreateDisabled"));
+    r.env.goto(gs2 + REOPEN_AFTER_SLOTS - 1);
+    assert!(reopen(&mut r).unwrap_err().contains("ReopenTooEarly"));
+    r.env.goto(gs2 + REOPEN_AFTER_SLOTS);
+    reopen(&mut r).unwrap();
+    assert_eq!(r.env.launch_acc().status, 0);
+    // Then trading, the target again, and a working Raydium: it graduates.
+    sell_glob(&mut r);
+    trade_until_graduating(&mut r, 0x8cb92ba72f3d8dd7);
+    r.env.set_raydium_create_disabled(false);
+    r.graduate();
+    r.claim_all();
+}

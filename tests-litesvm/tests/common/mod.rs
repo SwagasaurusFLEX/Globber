@@ -625,6 +625,17 @@ impl Env {
         self.svm.set_sysvar(&c);
     }
 
+    pub fn ix_reopen_curve(&self) -> Instruction {
+        Instruction::new_with_bytes(program_id(), &disc("reopen_curve"), vec![AccountMeta::new(self.launch, false)])
+    }
+
+    /// Simulate Raydium turning pool creation off (or back on) in the AMM config graduation uses.
+    pub fn set_raydium_create_disabled(&mut self, disabled: bool) {
+        let mut a = self.svm.get_account(&amm_config()).unwrap();
+        a.data[9] = disabled as u8; // AmmConfig.disable_create_pool
+        self.svm.set_account(amm_config(), a).unwrap();
+    }
+
     pub fn ix_sweep(&self) -> Instruction {
         Instruction::new_with_bytes(program_id(), &disc("sweep_fees"), vec![
             AccountMeta::new_readonly(self.config(), false),
@@ -655,6 +666,9 @@ pub fn cut_of(raise: u64) -> u64 { raise - (raise as u128 * 10_000).div_ceil((10
 
 /// The program's launch fee (state.rs LAUNCH_FEE): 0.1 SOL into the fee vault at creation, earned at once.
 pub const LAUNCH_FEE: u64 = 100_000_000;
+
+/// state.rs REOPEN_AFTER_SLOTS: a day stuck in Graduating before reopen_curve is allowed.
+pub const REOPEN_AFTER_SLOTS: u64 = 216_000;
 
 /// Tracks expected balances using the pure math crate, independently of the program's own counters.
 #[derive(Default)]

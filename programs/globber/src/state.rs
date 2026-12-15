@@ -31,6 +31,10 @@ pub const MIN_VEST_CLIFF_SLOTS: u64 = 3 * 216_000;
 /// can double or crash the price after graduation, an easy pump-and-dump on followers (SPEC 15.4).
 pub const MIN_GRADUATION_TARGET: u64 = 7_000_000_000;
 
+/// Slots (~1 day) a launch may stay in Graduating before anyone can reopen normal trading (`reopen_curve`),
+/// in case `graduate` keeps failing (Raydium disabled pool creation, changed its program, ...). SPEC 8.5.
+pub const REOPEN_AFTER_SLOTS: u64 = 216_000;
+
 /// Launch fee: 0.1 SOL (in lamports), paid by the creator at creation into the launch's fee vault and
 /// counted as earned (`fees_accrued`), so `sweep_fees` sends it to ops like the buy fees (SPEC 15.5).
 pub const LAUNCH_FEE: u64 = 100_000_000;
@@ -117,6 +121,8 @@ pub struct Launch {
     pub pending: GlobResult,
     // Bookkeeping.
     pub created_slot: u64,
+    /// While Graduating: the slot it last entered Graduating (starts `reopen_curve`'s 1-day timer).
+    /// Once Graduated: the slot it graduated (starts the creator's lock). Zero before either.
     pub graduated_slot: u64,
     /// Fees earned and sweepable to ops. Held in the fee vault.
     pub fees_accrued: u64,

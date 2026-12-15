@@ -29,7 +29,8 @@ export const MIN_VEST_CLIFF_SLOTS = 3n * SLOTS_PER_DAY; // program minimum when 
 export const ERRORS = ["NotUpgradeAuthority", "BadConfig", "BadLaunchParams", "MetadataTooLong", "NotCurvePhase", "StaleGlob",
   "PrevGlobRequired", "OrderTooSmall", "SideMismatch", "LimitExceeded", "GlobStillOpen", "GlobNotSettled", "WrongGlob",
   "BadSlotHashes", "Overflow", "MathError", "VaultShort", "NothingToSweep", "NotGraduating", "NotGraduated", "BadAmmAccount",
-  "AmmCreateDisabled", "RaiseTooSmall", "NothingVested", "DeadlinePassed", "BadSystemProgram", "VestCliffTooShort", "BadBurnAmount", "GraduationTargetTooSmall"];
+  "AmmCreateDisabled", "RaiseTooSmall", "NothingVested", "DeadlinePassed", "BadSystemProgram", "VestCliffTooShort", "BadBurnAmount", "GraduationTargetTooSmall",
+  "ReopenTooEarly"];
 
 // ───────────── hashing and discriminators ─────────────
 
@@ -43,7 +44,7 @@ const te = new TextEncoder();
 const DISC = {};
 /** Compute every discriminator once at startup (crypto.subtle is async). */
 export async function initDiscriminators() {
-  for (const n of ["place_order", "record_glob", "claim", "create_launch", "graduate", "claim_vested", "burn_allocation"])
+  for (const n of ["place_order", "record_glob", "claim", "create_launch", "graduate", "claim_vested", "burn_allocation", "reopen_curve"])
     DISC["ix:" + n] = (await sha256(te.encode("global:" + n))).slice(0, 8);
   for (const n of ["Launch", "Glob", "Order", "Config"]) DISC["acc:" + n] = (await sha256(te.encode("account:" + n))).slice(0, 8);
   for (const n of ["GlobSettled", "OrderPlaced", "Claimed", "LaunchCreated", "Graduated"])
@@ -276,6 +277,11 @@ export async function ixCreateLaunch({ creator, mint, p }) {
 /** Byte-wise comparison of two addresses (Raydium orders the pool's two mints this way). */
 const cmpKeys = (a, b) => { const x = a.toBytes(), y = b.toBytes(); for (let i = 0; i < 32; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
 
+/** reopen_curve: a launch stuck in Graduating for a day (graduate keeps failing) reopens trading. Anyone may call. */
+export async function ixReopenCurve({ launch }) {
+  return ix([w(launch)], new Enc("reopen_curve").data);
+}
+
 export async function ixGraduate({ payer, launch, mint }) {
   const rp = (...s) => findPda(RAYDIUM.program, ...s);
   const poolAuthority = await vault("pool_authority", launch), ammPool = await vault("amm_pool", launch);
@@ -313,7 +319,7 @@ const min = (a, b) => (a < b ? a : b);
 export function clear(curve, params, B, S) {
   const q = curve.quote, t = curve.base, C = params.graduationQuote;
   if (q === 0n || t === 0n) throw new Error("InvalidCurve");
-  if (q >= C) throw new Error("AlreadyGraduated");
+  if (q > C) throw new Error("AlreadyGraduated"); // exactly C: a reopened launch (reopen_curve)
   if (B === 0n && S === 0n) throw new Error("EmptyGlob");
   let be = B, se = S, cap = 0;
   const band = BigInt(params.bandBps || 0);

@@ -146,6 +146,15 @@ const b2 = await order(false, 8_000_000_000n, 9000);
 await settleAndClaim(b2);
 L = await launchState(launch);
 console.log("status after capped glob:", L.status, "(1 = graduating)");
+{ // Graduating: the slot it entered is stored, and reopen_curve is refused until a day has passed (SPEC 8.5).
+  const G = await launchState(launch);
+  if (!(G.graduatedSlot > 0n)) throw new Error("graduating slot not stored");
+  const tx = new Transaction().add(await C.ixReopenCurve({ launch }));
+  tx.feePayer = payer.publicKey; tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+  const sim = await C.simulate(conn, tx);
+  if (!/a day stuck in graduation|ReopenTooEarly/i.test(sim.err || "")) throw new Error("early reopen was not refused: " + sim.err);
+  console.log("entered Graduating at slot", G.graduatedSlot, "| early reopen refused:", sim.err);
+}
 await send("graduate", [await C.ixGraduate({ payer: payer.publicKey, launch, mint: mint.publicKey })]);
 L = await launchState(launch);
 console.log("status", L.status, "pool", L.ammPool.toBase58(), "pool quote", C.sol(L.poolQuoteIn), "tokens burned", C.tokens(L.burnedAtGraduation));

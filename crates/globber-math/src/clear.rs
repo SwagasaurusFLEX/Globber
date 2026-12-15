@@ -90,7 +90,10 @@ pub fn clear(curve: Curve, params: ClearParams, buy_total: u64, sell_total: u64)
     if q == 0 || t == 0 {
         return Err(MathError::InvalidCurve);
     }
-    if curve.quote >= params.graduation_quote {
+    // A curve can sit exactly on the target: a launch whose graduation failed reopens trading there
+    // (`reopen_curve`). Then a sell-dominant glob clears as usual and a buy-dominant one fills no buys and
+    // graduates again. Only a curve past the target is invalid.
+    if curve.quote > params.graduation_quote {
         return Err(MathError::AlreadyGraduated);
     }
     if buy_total == 0 && sell_total == 0 {

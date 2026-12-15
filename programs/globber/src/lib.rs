@@ -84,6 +84,11 @@ pub mod globber {
     }
 
     /// Creator: permanently burn part or all of the creator allocation still in the vesting vault.
+    /// A launch stuck in Graduating for a day (graduate keeps failing) reopens normal trading. Anyone can call it.
+    pub fn reopen_curve(ctx: Context<ReopenCurve>) -> Result<()> {
+        graduate::reopen_curve(ctx)
+    }
+
     pub fn burn_allocation(ctx: Context<BurnAllocation>, amount: u64) -> Result<()> {
         graduate::burn_allocation(ctx, amount)
     }

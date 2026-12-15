@@ -136,16 +136,44 @@ pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
     let pool_seeds: &[&[u8]] = &[AMM_POOL_SEED, launch_key.as_ref(), &[pool_bump]];
 
     // 3. Temporary wSOL account owned by the pool authority; the payer fronts its rent.
-    system_program::create_account(
-        CpiContext::new_with_signer(
-            a.system_program.key(),
-            system_program::CreateAccount { from: a.payer.to_account_info(), to: a.grad_wsol.to_account_info() },
-            &[wsol_seeds],
-        ),
-        rent.minimum_balance(SPL_ACCOUNT_LEN),
-        SPL_ACCOUNT_LEN as u64,
-        &token::ID,
-    )?;
+    //    Its address is predictable, so anyone can send lamports to it first, and create_account refuses
+    //    an address that holds lamports: that would block graduation forever. So top up, allocate and
+    //    assign instead (as record_pending does for globs). Any pre-funded lamports become part of the
+    //    wSOL balance, stay behind when Raydium takes quote_in, and go to the payer when the account closes.
+    {
+        let wsol_info = a.grad_wsol.to_account_info();
+        require!(
+            *wsol_info.owner == system_program::ID && wsol_info.data_len() == 0,
+            GlobberError::BadAmmAccount
+        );
+        let need = rent.minimum_balance(SPL_ACCOUNT_LEN);
+        let have = wsol_info.lamports();
+        if have < need {
+            system_program::transfer(
+                CpiContext::new(
+                    a.system_program.key(),
+                    system_program::Transfer { from: a.payer.to_account_info(), to: wsol_info.clone() },
+                ),
+                need - have,
+            )?;
+        }
+        system_program::allocate(
+            CpiContext::new_with_signer(
+                a.system_program.key(),
+                system_program::Allocate { account_to_allocate: wsol_info.clone() },
+                &[wsol_seeds],
+            ),
+            SPL_ACCOUNT_LEN as u64,
+        )?;
+        system_program::assign(
+            CpiContext::new_with_signer(
+                a.system_program.key(),
+                system_program::Assign { account_to_assign: wsol_info.clone() },
+                &[wsol_seeds],
+            ),
+            &token::ID,
+        )?;
+    }
     token::initialize_account3(CpiContext::new(
         a.spl_token_program.key(),
         token::InitializeAccount3 {
@@ -415,5 +443,36 @@ pub fn burn_allocation(ctx: Context<BurnAllocation>, amount: u64) -> Result<()> 
     )?;
     a.launch.creator_alloc -= amount;
     emit!(AllocationBurned { launch: a.launch.key(), amount, creator_alloc: a.launch.creator_alloc });
+    Ok(())
+}
+
+// ───────────── reopen_curve (SPEC 8.5) ─────────────
+
+#[event]
+pub struct CurveReopened {
+    pub launch: Pubkey,
+    /// When it entered Graduating, and when trading reopened.
+    pub graduating_slot: u64,
+    pub slot: u64,
+}
+
+#[derive(Accounts)]
+pub struct ReopenCurve<'info> {
+    #[account(mut, seeds = [LAUNCH_SEED, launch.mint.as_ref()], bump = launch.bump)]
+    pub launch: Box<Account<'info, Launch>>,
+}
+
+/// Permissionless escape hatch: a launch stuck in Graduating for `REOPEN_AFTER_SLOTS` (graduate keeps failing)
+/// goes back to normal curve trading. Nothing else changes: the curve, vaults, fees and unclaimed orders are as
+/// they were. Buys that reach the target again send it back to Graduating, which restarts the timer.
+pub fn reopen_curve(ctx: Context<ReopenCurve>) -> Result<()> {
+    let l = &mut ctx.accounts.launch;
+    require!(l.status == LaunchStatus::Graduating, GlobberError::NotGraduating);
+    let now = Clock::get()?.slot;
+    let due = l.graduated_slot.checked_add(REOPEN_AFTER_SLOTS).ok_or(GlobberError::Overflow)?;
+    require!(now >= due, GlobberError::ReopenTooEarly);
+    l.status = LaunchStatus::Curve;
+    emit!(CurveReopened { launch: l.key(), graduating_slot: l.graduated_slot, slot: now });
+    l.graduated_slot = 0;
     Ok(())
 }

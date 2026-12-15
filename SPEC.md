@@ -894,6 +894,22 @@ bonds.
 - The creator allocation stays locked, because it unlocks only at graduation.
 - There is no deadline and no refund event. One could be added later as a launch option, but it is not in v1.
 
+### 8.5 If graduation keeps failing: `reopen_curve`
+`graduate` depends on Raydium, which can disable pool creation on its config, upgrade its program, or change fees
+or account sizes. If that leaves a launch stuck in Graduating, nobody can trade and the raise sits in the vault.
+The escape hatch reopens normal trading:
+- Entering Graduating (the glob that reaches the target settles) stores that slot in `graduated_slot`, every time.
+- `reopen_curve` is permissionless. It needs status Graduating (so `graduate` hasn't succeeded) and
+  now >= `graduated_slot` + `REOPEN_AFTER_SLOTS` (216,000 slots, ~1 day). It sets the status back to Curve and
+  zeroes `graduated_slot`; the curve, vaults, fees and unclaimed orders are untouched.
+- Then everything works as before. The curve sits exactly on the target, so the clearing accepts a curve *at* the
+  target (only one past it is invalid): a sell-dominant glob clears as usual and moves it below the target, and a
+  buy-dominant glob fills no buys (all refunded) and graduates again. Reaching the target again means Graduating
+  again, with a fresh timer, and the keeper retries `graduate`.
+- The keeper raises an ALERT about once a minute while `graduate` keeps failing, and calls `reopen_curve` when due.
+- `graduated_slot` means the Graduating entry slot only while Graduating; `graduate` overwrites it with the
+  graduation slot (start of the creator's lock), as before.
+
 ---
 
 ## 9. Quote asset: SOL now, the Ooze LST later
@@ -1002,6 +1018,7 @@ David accepted all v0.1 recommendations, with the changes in the handoff's "Deci
 | D24 | **Opening glob (v0.4):** at least 150 slots (~60 s), then q = 1/60 per slot, max 400 (~2 min 40 s; 3 min would need more than 400 and thin the SlotHashes margin, 7.1). It still opens at creation (David, 2026-12-12). |
 | D25 | **Creator allocation up to 50%**, a config value (the program allows up to 50%). |
 | D29 | **Graduation cut 5% on top** of the pool target (`GRADUATION_CUT_BPS`): the pool gets the full target, the extra 5% is raised by the curve and swept to ops. |
+| D30 | **Stuck graduation reopens trading** after a day (`reopen_curve`, SPEC 8.5): not redemption, not sell-only; the timer restarts every time the target is reached again. |
 | D28 | **Launch fee 0.1 SOL**, a program constant (`LAUNCH_FEE`), earned at creation, swept to ops; pays for image hosting. Rent is never refunded. |
 | D27 | **Graduation target at least 7 SOL**, a program constant (`MIN_GRADUATION_TARGET`). UI default 20 SOL. Older launches under 7 SOL are flagged HIGH RISK in the UI. |
 | D26 | **Minimum lock: nothing unlocks until 3 days after graduation** (648,000 slots, program constant). **Creator burns** of the locked allocation, any time (`burn_allocation`). **Optional creator buy** in the launch transaction (client-side). |
@@ -1296,7 +1313,7 @@ After graduation the Raydium pool holds about L = raise − 0.18 SOL. Constant p
 - **What:** `create_launch` moves `LAUNCH_FEE` = 0.1 SOL (a program constant) from the creator into the launch's
   fee vault and sets `fees_accrued` to it. It is earned at once (never refundable) and `sweep_fees` sends it to ops
   with the buy fees. The fee-vault invariant (balance above rent == `fees_accrued + fees_reserved`) still holds.
-- **Why:** David's decision. It pays for the launch's image and metadata hosting (Arweave, paid by Globber, not by
+- **Why:** David's decision. It pays for the launch's image and metadata hosting (IPFS through Filebase, paid by Globber, not by
   the creator) and is revenue. Rent deposits stay in the launch's accounts and are never refunded: those accounts
   (globs, vaults, launch record) are kept for good.
 - **Cost of a launch (LiteSVM, measured):** 0.1 SOL fee + 0.01144 SOL rent + 0.00001 SOL signatures = 0.11145 SOL,

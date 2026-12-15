@@ -60,6 +60,8 @@ pub enum GlobberError {
     BadBurnAmount,
     #[msg("Graduation target must be at least 7 SOL")]
     GraduationTargetTooSmall,
+    #[msg("Trading can reopen only after a day stuck in graduation")]
+    ReopenTooEarly,
 }
 
 impl From<globber_math::MathError> for GlobberError {

@@ -106,6 +106,7 @@ fn settle_open(launch: &mut Launch, launch_key: &Pubkey, close_slot: u64) -> Res
     launch.fees_accrued = launch.fees_accrued.checked_add(earned).ok_or(GlobberError::Overflow)?;
     if c.graduates() {
         launch.status = LaunchStatus::Graduating;
+        launch.graduated_slot = Clock::get()?.slot; // every time: restarts reopen_curve's timer
     }
     emit!(GlobSettled {
         launch: *launch_key,

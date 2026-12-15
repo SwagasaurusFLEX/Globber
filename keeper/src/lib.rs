@@ -190,6 +190,13 @@ pub fn ix_claim(payer: &Pubkey, launch: &Pubkey, mint: &Pubkey, glob_id: u64, ow
     ])
 }
 
+/// Program's REOPEN_AFTER_SLOTS: a day stuck in Graduating before `reopen_curve` is allowed.
+pub const REOPEN_AFTER_SLOTS: u64 = 216_000;
+
+pub fn ix_reopen_curve(launch: &Pubkey) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID, &Enc::new("reopen_curve").0, vec![AccountMeta::new(*launch, false)])
+}
+
 pub fn ix_graduate(payer: &Pubkey, launch: &Pubkey, mint: &Pubkey, r: &Raydium) -> Instruction {
     let rpda = |seeds: &[&[u8]]| Pubkey::find_program_address(seeds, &r.program).0;
     let pool_authority = pda(&[b"pool_authority", launch.as_ref()]);

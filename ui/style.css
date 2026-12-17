@@ -76,7 +76,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side > a[data-nav] { color: var(--fg-2); padding: 8px 10px; border-radius: var(--r-sm); font-size: 14px; border: 1px solid transparent; }
 .side > a[data-nav]:hover { background: var(--surface); text-decoration: none; color: var(--fg); }
 .side > a[data-nav].active { color: var(--ooze); background: var(--ooze-soft); border-color: var(--ooze-line); }
-.side-foot { margin-top: auto; padding: 16px 10px 0; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.side-foot { margin-top: auto; padding: 16px 10px 0; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .side > a.ext { color: var(--fg-2); padding: 8px 10px; border-radius: var(--r-sm); font-size: 14px; border: 1px solid transparent; }
 .side > a.ext:hover { background: var(--surface); text-decoration: none; color: var(--fg); }
 .side > a.ext span { color: var(--muted); font-size: 12px; margin-left: 2px; }

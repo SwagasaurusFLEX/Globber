@@ -80,10 +80,10 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side > a.ext { color: var(--fg-2); padding: 8px 10px; border-radius: var(--r-sm); font-size: 14px; border: 1px solid transparent; }
 .side > a.ext:hover { background: var(--surface); text-decoration: none; color: var(--fg); }
 .side > a.ext span { color: var(--muted); font-size: 12px; margin-left: 2px; }
-.social { display: flex; gap: 8px; margin-bottom: 14px; }
-.social a { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface); color: var(--fg-2); transition: color .15s, border-color .15s, box-shadow .15s; }
-.social a:hover, .social a:focus-visible { color: var(--ooze); border-color: var(--ooze-line); box-shadow: 0 0 14px rgba(57, 255, 136, 0.25); text-decoration: none; }
-.social svg { width: 16px; height: 16px; fill: currentColor; }
+.social { display: flex; align-items: center; gap: 22px; margin-bottom: 16px; }
+.social a { display: inline-flex; color: var(--fg-2); transition: color .15s, filter .15s, transform .15s; }
+.social a:hover, .social a:focus-visible { color: var(--ooze); filter: drop-shadow(0 0 8px rgba(57, 255, 136, 0.55)); transform: translateY(-1px); text-decoration: none; }
+.social svg { width: 22px; height: 22px; fill: currentColor; }
 
 .main { min-width: 0; display: flex; flex-direction: column; overflow-x: clip; }
 .top { display: flex; align-items: center; gap: 16px; padding: 10px 32px; border-bottom: 1px solid var(--line); background: rgba(5, 11, 8, 0.85); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 20; }

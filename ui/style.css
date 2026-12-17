@@ -1,8 +1,8 @@
 /* Globber UI. Dark trading-dashboard layout, Ooze green accent used sparingly.
-   Fonts are self-hosted (the CSP allows fonts only from this origin): Poppins for headings, Inter for text,
+   Fonts are self-hosted (the CSP allows fonts only from this origin): Unbounded for headings, Inter for text,
    JetBrains Mono for every number, address, tag and label. All OFL, licenses in fonts/. */
-@font-face { font-family: "Poppins"; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/poppins-latin-600-normal.woff2) format("woff2"); }
-@font-face { font-family: "Poppins"; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/poppins-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "Unbounded"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/unbounded-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "Unbounded"; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/unbounded-latin-700-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/inter-latin-600-normal.woff2) format("woff2"); }
@@ -38,7 +38,7 @@
   --ooze-dim: var(--ooze-line);
   --ooze-faint: var(--line);
 
-  --display: "Poppins", "Inter", system-ui, sans-serif;
+  --display: "Unbounded", "Inter", system-ui, sans-serif;
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   --r: 12px;
@@ -62,7 +62,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid var(--line); background: var(--bg-2); padding: 22px 14px; display: flex; flex-direction: column; gap: 2px; }
 .side .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; color: var(--fg); text-decoration: none; }
 .side .brand .mark { width: 26px; height: 26px; border-radius: 46% 54% 58% 42% / 52% 44% 56% 48%; background: radial-gradient(circle at 35% 30%, #c8ffdd, var(--ooze) 45%, #0e7a3c); box-shadow: 0 0 16px var(--ooze-glow); }
-.side .brand .word { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -0.01em; }
+.side .brand .word { font-family: var(--display); font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
 .side .by { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 4px 10px 0 46px; margin-bottom: 18px; }
 .side .by:hover { color: var(--ooze); text-decoration: none; }
 .side .grp { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 18px 10px 6px; }
@@ -122,7 +122,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
   66% { transform: translate(-16px, 12px) rotate(-30deg); border-radius: 40% 60% 54% 46% / 58% 40% 60% 42%; }
 }
 .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; color: var(--ooze); margin-bottom: 14px; }
-.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(28px, 3.3vw, 46px); line-height: 1.08; letter-spacing: -0.02em; margin: 0; max-width: 900px; color: var(--fg); }
+.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(24px, 2.7vw, 38px); line-height: 1.18; letter-spacing: -0.015em; margin: 0; max-width: 900px; text-wrap: balance; color: var(--fg); }
 .hero h1 em { font-style: normal; color: var(--ooze); }
 .lede { color: var(--muted); font-size: 16px; max-width: 640px; margin: 16px 0 26px; }
 .search { display: flex; align-items: center; gap: 10px; max-width: 720px; padding: 0 18px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); transition: border-color .15s, box-shadow .15s; }
@@ -167,7 +167,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 /* ───────── launch page ───────── */
 .lp-head { display: flex; gap: 18px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 .lp-head .blob { width: 64px; height: 64px; font-size: 14px; }
-.lp-head .name { font-family: var(--display); font-weight: 700; font-size: 32px; letter-spacing: -0.01em; line-height: 1.15; color: var(--fg); }
+.lp-head .name { font-family: var(--display); font-weight: 700; font-size: 26px; letter-spacing: -0.01em; line-height: 1.15; color: var(--fg); }
 .lp-head .name.red { color: var(--red); }
 .lp-head .dim { font-family: var(--mono); }
 .risk-note { color: var(--red); font-size: 13px; margin-top: 8px; line-height: 1.6; }

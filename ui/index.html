@@ -4,38 +4,58 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GLOBBER · OOZE</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=VT323&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=ddb9d6abe3">
-<script type="module" src="dist/app.js?v=5122431332"></script>
+<link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=e78df2cf4d">
+<script type="module" src="dist/app.js?v=14d80d0214"></script>
 </head>
 <body>
-<div class="scanlines"></div><div class="vignette"></div>
 <svg width="0" height="0" style="position:absolute"><filter id="goo"><feGaussianBlur in="SourceGraphic" stdDeviation="4" result="b"/><feColorMatrix in="b" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9"/></filter></svg>
 
-<nav>
-  <span class="logo"><a href="#/">GLOBBER</a><a class="by" href="https://www.ooze.run/" target="_blank" rel="noopener" title="Ooze: MEV and bundler retardant for Solana">BY OOZE</a></span>
-  <div class="links">
-    <a href="#/" data-nav="home" class="active">LAUNCHES</a>
-    <a href="#/create" data-nav="create">GLOB IT</a>
-    <a href="#/how" data-nav="how">HOW IT WORKS</a>
+<div class="app">
+<aside class="side">
+  <a class="brand" href="#/"><span class="mark" aria-hidden="true"></span><span class="word">Globber</span></a>
+  <a class="by" href="https://www.ooze.run/" target="_blank" rel="noopener" title="Ooze: MEV and bundler retardant for Solana">BY OOZE</a>
+  <div class="grp">TRADE</div>
+  <a href="#/" data-nav="home">Launches</a>
+  <a href="#/soon" data-nav="soon">About to graduate</a>
+  <a href="#/graduated" data-nav="graduated">Graduated</a>
+  <a href="#/create" data-nav="create">Create a coin</a>
+  <div class="grp">FAIRNESS</div>
+  <a href="#/how/fix" data-nav="fix">How globs work</a>
+  <a href="#/how" data-nav="how">Docs</a>
+  <div class="side-foot">devnet · <a href="https://www.ooze.run/" target="_blank" rel="noopener">ooze.run</a></div>
+</aside>
+
+<div class="main">
+<header class="top">
+  <div class="stats">
+    <span><i>SLOT</i><b id="st-slot">–</b></span>
+    <span><i>OPEN GLOBS</i><b id="st-open">–</b></span>
+    <span><i>SOL IN CURVES</i><b id="st-raised">–</b></span>
+    <span><i>LAUNCHES 24H</i><b id="st-new">–</b></span>
   </div>
   <div class="spacer"></div>
   <span class="net" id="net">CONNECTING…</span>
   <button id="connect">CONNECT</button>
-</nav>
+</header>
 <div class="warnbar hidden" id="warnbar"></div>
 
 <!-- HOME -->
 <div class="shell" id="v-home">
-  <div class="hero">
-    <div class="big">GLOBBER</div>
-    <div class="sub">FAIR LAUNCHES. EVERYONE IN THE GLOB GETS THE SAME PRICE.</div>
-    <div class="sub2">no snipers · no bundlers · no first-in-block advantage</div>
+  <section class="hero">
+    <div class="ooze-bg" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="eyebrow">FAIR LAUNCHES ON SOLANA</div>
+    <h1>Bots can't buy the front of the line.<br><em>Everyone in the glob pays the same price.</em></h1>
+    <p class="lede">Orders are batched into globs that close at a random moment. First in or last, same price, so sniping gets nothing.</p>
+    <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="q-search" placeholder="Search coins, tickers, mints, creators..." autocomplete="off" aria-label="Search launches"></label>
+  </section>
+  <div class="listbar">
+    <div class="filters" id="filters"><a data-f="live" class="on">LIVE</a><a data-f="new">NEW</a><a data-f="soon">ABOUT TO GRADUATE</a><a data-f="grad">GRADUATED</a></div>
+    <div class="spacer"></div>
+    <div class="views" role="group" aria-label="View"><a id="view-rows" class="on">ROWS</a><a id="view-cards">CARDS</a></div>
   </div>
-  <div class="filters" id="filters"><a data-f="live" class="on">// LIVE</a><a data-f="new">// NEW</a><a data-f="soon">// ABOUT TO GRADUATE</a><a data-f="grad">// GRADUATED</a></div>
-  <div class="grid" id="grid"></div>
+  <div class="list" id="grid"></div>
   <div class="empty hidden" id="grid-empty"></div>
 </div>
 
@@ -89,7 +109,7 @@
     </div>
 
     <div>
-      <div class="panel" style="position:sticky;top:20px">
+      <div class="panel" style="position:sticky;top:72px">
         <div class="seg"><a class="on" id="tab-b">BUY</a><a id="tab-s">SELL</a></div>
         <label class="f" id="amt-label">YOU PAY (SOL)</label>
         <input type="text" id="amt" value="0.5" inputmode="decimal" autocomplete="off">
@@ -168,7 +188,7 @@
     <p>Solana launches are rigged. Bots get in first and get out first. They snipe the second a coin goes live and bundle across dozens of wallets, pumping it so it looks like real people are buying. Then they dump on everyone who believed it. Traders are the exit liquidity. Every coin is a rug.</p>
     <p>It works because speed wins. Orders fill one at a time, so whoever is fastest gets the best price, and anyone can pay to jump the line. A human can't click as fast as a bot.</p>
 
-    <h3>THE FIX</h3>
+    <h3 id="how-fix">THE FIX</h3>
     <p>Globber doesn't fill orders one at a time. It collects them into short batches called <b>globs</b>, and <b>everyone in a glob pays the same price</b>. First in or last, same price, and the glob closes at a random moment. Speed gets bots nothing. Sniping is dead, and bundling loses its edge.</p>
     <ul>
       <li><b>No buying ahead of you.</b> Bundled or not, any order at any point on the curve pays the same price as everyone else in its glob.</li>
@@ -214,7 +234,9 @@
   </div>
 </div>
 
-<footer>GLOBBER · OOZE · FAIR LAUNCHES</footer>
-<div class="toast" id="toast"></div>
+<footer>GLOBBER · BY OOZE · FAIR LAUNCHES</footer>
+</div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

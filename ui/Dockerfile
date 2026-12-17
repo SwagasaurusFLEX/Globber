@@ -7,6 +7,7 @@ FROM node:22-alpine
 WORKDIR /srv
 COPY index.html style.css ./
 COPY dist/app.js dist/app.js
+COPY fonts fonts/
 COPY server/server.mjs server/filebase.mjs server/
 ENV HOST=0.0.0.0 NODE_ENV=production
 USER node

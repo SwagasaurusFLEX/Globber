@@ -2,7 +2,8 @@
 
 Built on `@solana/web3.js` v3, so keypairs, address derivation, signing and serialization are async.
 
-Static site: `index.html`, `style.css` and the bundled `dist/app.js`. Talks to the Globber program on
+Static site: `index.html`, `style.css`, the bundled `dist/app.js` and self-hosted fonts in `fonts/` (Poppins,
+Inter, JetBrains Mono; OFL, licenses alongside). Talks to the Globber program on
 **devnet only**. It checks the genesis hash at startup and refuses any other cluster.
 
 - `src/chain.js`: addresses, account parsers, instruction builders, the clearing math and the close
@@ -16,7 +17,7 @@ Static site: `index.html`, `style.css` and the bundled `dist/app.js`. Talks to t
 npm install          # @solana/web3.js 3.x + esbuild (dev)
 npm run build        # -> dist/app.js (commit it; Railway doesn't build)
 npm run watch        # rebuild on save
-python3 -m http.server 8080   # then open http://localhost:8080
+cd server && npm start      # then open http://127.0.0.1:8137 (same server, CSP and fonts as Railway)
 node test/devnet-e2e.mjs ~/globber/keys/devnet-wallet.json   # spends ~1.2 devnet SOL
 ```
 

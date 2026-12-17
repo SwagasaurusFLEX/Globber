@@ -51,6 +51,9 @@ let cfg = null, ready = false;
 let wallet = null, me = null, solBal = 0n; // wallet = a Wallet Standard wallet
 let launches = new Map(); // key -> { key, L, meta }
 let filter = "live";
+let view = localStorage.getItem("globber:view") === "cards" ? "cards" : "rows"; // launch list layout
+let search = ""; // home search box, lowercased
+let slotNow = 0n, loaded = false; // for the top stats bar and launch ages
 let cur = null; // the open launch page
 let gen = 0; // bumps on every navigation, so stale async work can stop
 
@@ -123,10 +126,10 @@ async function connectWallet() {
     return setWallet(null, null);
   }
   const ws = [...wallets].filter(usable);
-  if (!ws.length) return toast('// no Solana wallet found · install <a href="https://phantom.app" target="_blank" rel="noopener">Phantom</a> and switch it to devnet', true, 8000);
+  if (!ws.length) return toast('no Solana wallet found · install <a href="https://phantom.app" target="_blank" rel="noopener">Phantom</a> and switch it to devnet', true, 8000);
   if (ws.length === 1) return connectTo(ws[0]);
   // Several wallets installed: let the user pick.
-  toast("// pick a wallet: " + ws.map((w, i) => `<a data-w="${i}">${esc(w.name)}</a>`).join(" · "), false, 15000);
+  toast("pick a wallet: " + ws.map((w, i) => `<a data-w="${i}">${esc(w.name)}</a>`).join(" · "), false, 15000);
   $("toast").querySelectorAll("[data-w]").forEach(a => a.onclick = () => connectTo(ws[+a.dataset.w]));
 }
 
@@ -134,10 +137,10 @@ async function connectTo(w, silent = false) {
   try {
     const { accounts } = await w.features["standard:connect"].connect(silent ? { silent: true } : undefined);
     const acc = accounts?.[0] || w.accounts?.[0];
-    if (!acc) { if (!silent) toast("// the wallet didn't share an account", true); return; }
+    if (!acc) { if (!silent) toast("the wallet didn't share an account", true); return; }
     localStorage.setItem("globber:wallet", w.name);
     setWallet(w, acc);
-  } catch (e) { if (!silent) toast("// wallet: " + esc(e.message || e), true); }
+  } catch (e) { if (!silent) toast("wallet: " + esc(e.message || e), true); }
 }
 
 function setWallet(w, acc) {
@@ -180,7 +183,7 @@ async function send(ixs, { signers = [], label = "transaction" } = {}) {
   // Dry run first, so the program's error shows here instead of as a scary wallet warning.
   const sim = await C.simulate(conn, tx);
   if (sim.err) throw new Error(sim.err);
-  toast(`// approve the ${label} in your wallet…`, false, 60000);
+  toast(`approve the ${label} in your wallet…`, false, 60000);
   const [out] = await wallet.features["solana:signTransaction"].signTransaction({ account, chain: CHAIN, transaction: await C.unsignedBytes(tx) });
   let raw = out.signedTransaction;
   if (signers.length) {
@@ -190,7 +193,7 @@ async function send(ixs, { signers = [], label = "transaction" } = {}) {
     raw = await signed.serialize();
   }
   const sig = await conn.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 5 });
-  toast(`// ${label} sent · confirming… <a href="${explorer("tx", sig)}" target="_blank" rel="noopener">view</a>`, false, 60000);
+  toast(`${label} sent · confirming… <a href="${explorer("tx", sig)}" target="_blank" rel="noopener">view</a>`, false, 60000);
   const res = await conn.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
   if (res.value.err) {
     const t = await conn.getTransaction(sig, { maxSupportedTransactionVersion: 0 }).catch(() => null);
@@ -203,10 +206,10 @@ async function send(ixs, { signers = [], label = "transaction" } = {}) {
 // One wallet action at a time (buttons get re-rendered while a transaction is in flight).
 let busy = false;
 async function act(btn, fn) {
-  if (busy) return toast("// finish the transaction in progress first");
+  if (busy) return toast("finish the transaction in progress first");
   busy = true;
   if (btn) btn.disabled = true;
-  try { await fn(); } catch (e) { console.error(e); toast("// " + esc(e.message || e), true, 7000); } finally { busy = false; if (btn) btn.disabled = false; }
+  try { await fn(); } catch (e) { console.error(e); toast("" + esc(e.message || e), true, 7000); } finally { busy = false; if (btn) btn.disabled = false; }
 }
 
 // ───────────── launches list ─────────────
@@ -240,25 +243,73 @@ function blobHtml(x, cls = "blob") {
   return lm?.img ? `<div class="${cls} img" style="background-image:url(${lm.img})"></div>` : `<div class="${cls}">${esc(x.meta.symbol.slice(0, 4))}</div>`;
 }
 
+const FILTERS = { live: "LIVE", new: "NEW", soon: "ABOUT TO GRADUATE", grad: "GRADUATED" };
+const age = slot => {
+  if (!slotNow || slot > slotNow) return "";
+  const m = Number(slotNow - slot) * 0.4 / 60; // ~400 ms slots
+  return m < 60 ? Math.max(1, Math.round(m)) + "m" : m < 1440 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d";
+};
+const matches = x => !search || [x.meta.name, x.meta.symbol, x.L.mint.toBase58(), x.L.creator.toBase58(), x.key.toBase58()]
+  .some(v => String(v).toLowerCase().includes(search));
+
 function renderGrid() {
   let xs = [...launches.values()].sort((a, b) => Number(b.L.createdSlot - a.L.createdSlot));
   if (filter === "live") xs = xs.filter(x => x.L.status === 0);
-  if (filter === "soon") xs = xs.filter(x => x.L.status === 0 && progress(x.L) >= 0.7);
+  if (filter === "soon") xs = xs.filter(x => x.L.status === 0 && progress(x.L) >= 0.7).sort((a, b) => progress(b.L) - progress(a.L));
   if (filter === "grad") xs = xs.filter(x => x.L.status !== 0);
-  $("grid").innerHTML = xs.map(x => {
+  xs = xs.filter(matches);
+  const list = $("grid");
+  list.classList.toggle("cards", view === "cards");
+  list.innerHTML = xs.map(x => {
     const L = x.L, pct = Math.min(100, progress(L) * 100);
-    const tag = L.status === 2 ? '<span class="tag">GRADUATED · RAYDIUM</span>' : L.status === 1 ? '<span class="tag y">GRADUATING</span>'
-      : pct >= 70 ? '<span class="tag y">ABOUT TO GRADUATE</span>' : L.openGlobId === 0n ? '<span class="tag live">OPENING GLOB</span>' : '<span class="tag">LIVE</span>';
-    return `<a class="panel card${lowLiquidity(L) ? " risky" : ""}" href="#/launch/${x.key.toBase58()}">
-      <div class="top">${blobHtml(x)}<div><div class="name">${esc(x.meta.name)}</div><div class="dim" style="font-size:11px">$${esc(x.meta.symbol)} · ${L.openGlobId + (L.openLive ? 1n : 0n)} globs</div></div></div>
-      <div class="row"><span class="dim">PRICE</span><span class="fg">${fmtPrice(spot(L))} SOL</span></div>
-      <div class="row"><span class="dim">RAISED</span><span class="fg">${fmt(C.sol(L.status ? target(L) : raised(L)))} / ${fmt(C.sol(target(L)))} SOL</span></div>
-      <div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="row" style="margin-top:10px">${tag}</div>${lowLiquidity(L) ? `<div class="row" style="margin-top:6px">${RISK_TAG}</div>` : ""}</a>`;
+    const label = L.status === 2 ? "GRADUATED · RAYDIUM" : L.status === 1 ? "<b>GRADUATING</b>"
+      : L.openLive ? (L.openGlobId === 0n ? "OPENING GLOB · <b>OPEN</b>" : `GLOB #${L.openGlobId} · <b>OPEN</b>`)
+      : `NEXT GLOB #${L.openGlobId + 1n} · WAITING`;
+    const chips = [];
+    if (L.status === 0 && L.openLive) chips.push('<span class="chip live">LIVE</span>');
+    if (L.status === 2) chips.push('<span class="chip acc">LP BURNED</span>');
+    else if (L.status === 1 || pct >= 70) chips.push(`<span class="chip amb">${fmt(pct, 0)}% TO TARGET</span>`);
+    else chips.push(`<span class="chip">${fmt(pct, 0)}% to target</span>`);
+    if (L.bandBps) chips.push(`<span class="chip">band ${fmt(L.bandBps / 100, 0)}%</span>`);
+    const a = age(L.createdSlot);
+    if (a) chips.push(`<span class="chip" title="since launch">${a}</span>`);
+    if (lowLiquidity(L)) chips.push(RISK_TAG);
+    const globs = L.openGlobId + (L.openLive ? 1n : 0n);
+    return `<a class="item${lowLiquidity(L) ? " risky" : ""}" href="#/launch/${x.key.toBase58()}">
+      ${blobHtml(x)}
+      <div class="body">
+        <div class="lab">${label}</div>
+        <div class="ttl">${esc(x.meta.name)}<span class="tick">$${esc(x.meta.symbol)}</span></div>
+        <div class="desc">price <span class="num">${fmtPrice(spot(L))}</span> SOL · raised <span class="num">${fmt(C.sol(L.status ? target(L) : raised(L)))} / ${fmt(C.sol(target(L)))}</span> SOL · <span class="num">${globs}</span> globs</div>
+        <div class="meter"><i style="width:${pct}%"></i></div>
+      </div>
+      <div class="chips">${chips.join("")}</div></a>`;
   }).join("");
   const empty = $("grid-empty");
   empty.classList.toggle("hidden", xs.length > 0);
-  empty.innerHTML = launches.size ? "// nothing here yet" : '// no launches yet · <a href="#/create">create the first one</a>';
+  empty.innerHTML = !loaded ? "loading launches…" : search ? "no launches match that search"
+    : launches.size ? "nothing here yet" : 'no launches yet · <a href="#/create">create the first one</a>';
+}
+
+/** Top bar: current slot, open globs, SOL sitting in live curves, launches in the last day. */
+function renderStats() {
+  const xs = [...launches.values()];
+  setText("st-slot", slotNow ? commas(slotNow) : "–");
+  if (!loaded) return;
+  setText("st-open", String(xs.filter(x => x.L.status === 0 && x.L.openLive).length));
+  setText("st-raised", fmt(C.sol(xs.filter(x => x.L.status === 0).reduce((t, x) => t + raised(x.L), 0n)), 2));
+  setText("st-new", String(slotNow ? xs.filter(x => x.L.createdSlot + C.SLOTS_PER_DAY >= slotNow).length : 0));
+}
+
+/** Refresh the launch list and the slot: every 15 s on the home page, every 60 s elsewhere (the launch page polls its own launch). */
+async function pollMarket() {
+  for (;;) {
+    const [slot] = await Promise.all([conn.getSlot().catch(() => 0), loadLaunches().then(() => { loaded = true; }).catch(console.error)]);
+    if (slot) slotNow = BigInt(slot);
+    renderStats();
+    if (!$("v-home").classList.contains("hidden")) renderGrid();
+    await sleep($("v-home").classList.contains("hidden") ? 60000 : 15000);
+  }
 }
 
 // ───────────── launch page ─────────────
@@ -464,16 +515,16 @@ function chart(hs, mine) {
   const x = c.getContext("2d"); x.scale(dpr, dpr);
   const W = c.clientWidth, H = c.clientHeight;
   const pts = hs.slice(-80).map(h => ({ id: h.id, price: C.solPerToken(BigInt(h.num), BigInt(h.den)) }));
-  if (pts.length < 2) { x.fillStyle = "#00ff5588"; x.font = "12px JetBrains Mono"; x.fillText(pts.length ? "// one glob so far" : "// no globs yet", 10, 20); return; }
+  if (pts.length < 2) { x.fillStyle = "#a7bdb0"; x.font = "12px JetBrains Mono"; x.fillText(pts.length ? "one glob so far" : "no globs yet", 10, 20); return; }
   const ps = pts.map(h => h.price), lo = Math.min(...ps) * 0.98, hi = Math.max(...ps) * 1.02;
   const X = i => (i / (pts.length - 1)) * (W - 10) + 5, Y = v => H - 10 - ((v - lo) / (hi - lo || 1)) * (H - 20);
-  x.strokeStyle = "#00ff5514"; for (let g = 0; g < 5; g++) { x.beginPath(); x.moveTo(0, (g * H) / 4); x.lineTo(W, (g * H) / 4); x.stroke(); }
-  const grad = x.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, "#00ff5544"); grad.addColorStop(1, "#00ff5500");
+  x.strokeStyle = "#1a2e23"; for (let g = 0; g < 5; g++) { x.beginPath(); x.moveTo(0, (g * H) / 4); x.lineTo(W, (g * H) / 4); x.stroke(); }
+  const grad = x.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, "rgba(57,255,136,0.22)"); grad.addColorStop(1, "rgba(57,255,136,0)");
   const path = () => pts.forEach((h, i) => { if (i) x.lineTo(X(i), Y(pts[i - 1].price)); else x.moveTo(X(i), Y(h.price)); x.lineTo(X(i), Y(h.price)); });
   x.beginPath(); path(); x.lineTo(W - 5, H); x.lineTo(5, H); x.fillStyle = grad; x.fill();
-  x.beginPath(); path(); x.strokeStyle = "#00ff55"; x.lineWidth = 2; x.shadowColor = "#00ff55"; x.shadowBlur = 10; x.stroke(); x.shadowBlur = 0;
-  x.fillStyle = "#00ff5588"; x.font = "10px JetBrains Mono"; x.fillText(hi.toExponential(2), 6, 12); x.fillText(lo.toExponential(2), 6, H - 2);
-  pts.forEach((h, i) => { if (mine.has(h.id)) { x.fillStyle = "#ffcc00"; x.beginPath(); x.arc(X(i), Y(h.price), 4, 0, 7); x.fill(); } });
+  x.beginPath(); path(); x.strokeStyle = "#39ff88"; x.lineWidth = 2; x.stroke();
+  x.fillStyle = "#a7bdb0"; x.font = "10px JetBrains Mono"; x.fillText(hi.toExponential(2), 6, 12); x.fillText(lo.toExponential(2), 6, H - 2);
+  pts.forEach((h, i) => { if (mine.has(h.id)) { x.fillStyle = "#ffc247"; x.beginPath(); x.arc(X(i), Y(h.price), 4, 0, 7); x.fill(); } });
 }
 
 // ───────────── my orders and claims ─────────────
@@ -666,7 +717,7 @@ function renderTrade() {
 async function placeOrder() {
   if (!me) return connectWallet();
   const q = quote();
-  if (!q.c || (q.error && q.c.cap !== 3)) return toast("// " + (q.error || "enter an amount"), true);
+  if (!q.c || (q.error && q.c.cap !== 3)) return toast("" + (q.error || "enter an amount"), true);
   const L = cur.L;
   const nonce = new DataView(crypto.getRandomValues(new Uint8Array(8)).buffer).getBigUint64(0, true);
   // Record whichever glob would be waiting when this lands (SPEC 14.4); the program ignores it otherwise.
@@ -707,13 +758,13 @@ function wireImageDrop() {
     err.textContent = "";
     if (!f) return;
     clear();
-    if (!TYPES.includes(f.type)) return (err.textContent = "// only JPG, PNG, GIF or WEBP");
-    if (f.size > IMG_BYTES) return (err.textContent = `// too big: ${Math.ceil(f.size / 1024)} KB · max 100 KB`);
+    if (!TYPES.includes(f.type)) return (err.textContent = "only JPG, PNG, GIF or WEBP");
+    if (f.size > IMG_BYTES) return (err.textContent = `too big: ${Math.ceil(f.size / 1024)} KB · max 100 KB`);
     const url = await readUrl(f), im = new Image();
     try { await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; }); }
-    catch { return (err.textContent = "// that file isn't a readable image"); }
+    catch { return (err.textContent = "that file isn't a readable image"); }
     if (im.naturalWidth > IMG_PX || im.naturalHeight > IMG_PX)
-      return (err.textContent = `// image is ${im.naturalWidth}×${im.naturalHeight} · max ${IMG_PX}×${IMG_PX}`);
+      return (err.textContent = `image is ${im.naturalWidth}×${im.naturalHeight} · max ${IMG_PX}×${IMG_PX}`);
     picked.img = url;
     pv.style.backgroundImage = `url(${url})`; pv.textContent = "";
   };
@@ -776,32 +827,32 @@ async function createLaunch() {
   if (!me) return connectWallet();
   const name = $("c-name").value.trim(), symbol = $("c-sym").value.trim().toUpperCase();
   const bytes = s => new TextEncoder().encode(s).length;
-  if (!name || !symbol) return (e.textContent = "// name and ticker required");
-  if (bytes(name) > 32 || bytes(symbol) > 10) return (e.textContent = "// name max 32 bytes, ticker max 10");
-  if (!picked.img) return (e.textContent = "// add an image or gif");
+  if (!name || !symbol) return (e.textContent = "name and ticker required");
+  if (bytes(name) > 32 || bytes(symbol) > 10) return (e.textContent = "name max 32 bytes, ticker max 10");
+  if (!picked.img) return (e.textContent = "add an image or gif");
   const tgt = parseUnits($("c-target").value, 9);
   const mult = Math.round(parseFloat($("c-mult").value) * 1e4), band = Math.round(parseFloat($("c-band").value || "0") * 100);
   const alloc = Math.round(parseFloat($("c-alloc").value || "0") * 100);
   const cliff = parseFloat($("c-cliff").value || "0"), vest = +$("c-vest").value;
-  if (tgt == null || tgt < BigInt(MIN_TARGET_SOL) * 1_000_000_000n) return (e.textContent = `// graduation target must be at least ${MIN_TARGET_SOL} SOL`);
-  if (!(mult >= cfg.minMultipleBps && mult <= cfg.maxMultipleBps)) return (e.textContent = `// curve multiple must be ${cfg.minMultipleBps / 1e4}–${cfg.maxMultipleBps / 1e4}`);
-  if (!(band === 0 || (band >= cfg.minBandBps && band <= cfg.maxBandBps))) return (e.textContent = `// band must be 0 or ${cfg.minBandBps / 100}–${cfg.maxBandBps / 100}%`);
-  if (!(alloc >= 0 && alloc <= cfg.maxCreatorAllocBps)) return (e.textContent = `// creator allocation must be 0–${cfg.maxCreatorAllocBps / 100}%`);
+  if (tgt == null || tgt < BigInt(MIN_TARGET_SOL) * 1_000_000_000n) return (e.textContent = `graduation target must be at least ${MIN_TARGET_SOL} SOL`);
+  if (!(mult >= cfg.minMultipleBps && mult <= cfg.maxMultipleBps)) return (e.textContent = `curve multiple must be ${cfg.minMultipleBps / 1e4}–${cfg.maxMultipleBps / 1e4}`);
+  if (!(band === 0 || (band >= cfg.minBandBps && band <= cfg.maxBandBps))) return (e.textContent = `band must be 0 or ${cfg.minBandBps / 100}–${cfg.maxBandBps / 100}%`);
+  if (!(alloc >= 0 && alloc <= cfg.maxCreatorAllocBps)) return (e.textContent = `creator allocation must be 0–${cfg.maxCreatorAllocBps / 100}%`);
   const sup = supplyTokens();
-  if (!sup) return (e.textContent = "// supply must be a whole number from 1 to 1,000,000,000,000");
+  if (!sup) return (e.textContent = "supply must be a whole number from 1 to 1,000,000,000,000");
   const supply = sup * 1_000_000n; // base units (6 decimals)
   const days = d => BigInt(Math.round(d * Number(C.SLOTS_PER_DAY)));
-  if (alloc > 0 && !(cliff >= 3 && days(cliff) >= C.MIN_VEST_CLIFF_SLOTS)) return (e.textContent = "// the allocation must stay locked at least 3 days after graduation");
-  if (alloc > 0 && !(vest >= 1)) return (e.textContent = "// vesting must be at least 1 day");
+  if (alloc > 0 && !(cliff >= 3 && days(cliff) >= C.MIN_VEST_CLIFF_SLOTS)) return (e.textContent = "the allocation must stay locked at least 3 days after graduation");
+  if (alloc > 0 && !(vest >= 1)) return (e.textContent = "vesting must be at least 1 day");
   const buy = parseUnits($("c-buy").value || "0", 9);
-  if (buy == null || (buy > 0n && buy < cfg.minOrderQuote)) return (e.textContent = `// buy at launch: 0, or at least ${fmtUnits(cfg.minOrderQuote, 9)} SOL`);
+  if (buy == null || (buy > 0n && buy < cfg.minOrderQuote)) return (e.textContent = `buy at launch: 0, or at least ${fmtUnits(cfg.minOrderQuote, 9)} SOL`);
   const burnPct = alloc > 0 ? BigInt(+$("c-burn-pct").value) : 0n;
   // Image, description and links go to IPFS first; the returned link is written into the coin.
   const meta = { img: picked.img, desc: $("c-desc").value.trim(), x: $("c-x").value.trim(), tg: $("c-tg").value.trim(), web: $("c-web").value.trim() };
-  e.textContent = "// uploading image…";
+  e.textContent = "uploading image…";
   let uri;
   try { uri = await uploadMeta({ ...meta, name, symbol }); }
-  catch (err) { e.textContent = "// " + err.message; return; }
+  catch (err) { e.textContent = "" + err.message; return; }
   e.textContent = "";
   const mint = await Keypair.generate();
   const p = { name, symbol, uri, totalSupply: supply, graduationTarget: tgt, priceMultipleBps: mult, creatorAllocBps: alloc,
@@ -830,8 +881,9 @@ async function createLaunch() {
 // ───────────── routing ─────────────
 
 function show(v) {
-  ["home", "launch", "create", "how"].forEach(k => $("v-" + k).classList.toggle("hidden", k !== v));
-  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === v || (v === "launch" && a.dataset.nav === "home")));
+  ["home", "launch", "create", "how"].forEach(k => $("v-" + k).classList.toggle("hidden", k !== (v === "fix" ? "how" : v)));
+  const nav = v === "home" ? ({ soon: "soon", grad: "graduated" }[filter] || "home") : v === "launch" ? "home" : v;
+  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === nav));
 }
 
 async function route() {
@@ -843,14 +895,11 @@ async function route() {
   cur = null;
   if (h === "create") { show("create"); renderCreateHints(); return; }
   if (h === "how") return show("how");
+  if (h === "how/fix") { show("fix"); scrollTo(0, $("how-fix").getBoundingClientRect().top + scrollY - 70); return; }
+  filter = { soon: "soon", graduated: "grad", new: "new" }[h] || "live";
+  $("filters").querySelectorAll("a").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
   show("home");
   renderGrid();
-  while (my === gen) {
-    await loadLaunches().catch(console.error);
-    if (my !== gen) break;
-    renderGrid();
-    await sleep(15000);
-  }
 }
 const go = v => { location.hash = v === "home" ? "#/" : "#/" + v; };
 
@@ -887,10 +936,19 @@ async function boot() {
   $("c-supply").onblur = () => { const n = supplyTokens(); if (n) $("c-supply").value = commas(n); };
   $("c-burn").onchange = () => { $("c-burn-pct").value = $("c-burn").checked ? 100 : 0; renderCreateHints(); };
   $("c-burn-pct").oninput = () => { $("c-burn").checked = $("c-burn-pct").value === "100"; renderCreateHints(); };
-  $("lp-copy").onclick = () => { navigator.clipboard?.writeText(cur.L.mint.toBase58()); toast("// mint copied"); };
+  $("lp-copy").onclick = () => { navigator.clipboard?.writeText(cur.L.mint.toBase58()); toast("mint copied"); };
   $("filters").querySelectorAll("a").forEach(a => a.onclick = () => {
-    filter = a.dataset.f; $("filters").querySelectorAll("a").forEach(b => b.classList.toggle("on", b === a)); renderGrid();
+    location.hash = { live: "#/", new: "#/new", soon: "#/soon", grad: "#/graduated" }[a.dataset.f];
   });
+  const setView = v => {
+    view = v; localStorage.setItem("globber:view", v);
+    $("view-rows").classList.toggle("on", v === "rows"); $("view-cards").classList.toggle("on", v === "cards");
+    renderGrid();
+  };
+  $("view-rows").onclick = () => setView("rows");
+  $("view-cards").onclick = () => setView("cards");
+  setView(view);
+  $("q-search").oninput = () => { search = $("q-search").value.trim().toLowerCase(); renderGrid(); };
   $("how-program").textContent = C.PROGRAM_ID.toBase58(); $("how-program").href = explorer("address", C.PROGRAM_ID.toBase58());
   $("rpc-url").textContent = new URL(rpcUrl).host;
   $("rpc-change").onclick = () => {
@@ -908,22 +966,23 @@ async function boot() {
   try {
     // Never run against anything but devnet (same rule as the keeper).
     if ((await conn.getGenesisHash()) !== C.DEVNET_GENESIS) {
-      $("net").textContent = "WRONG CLUSTER"; return warn("// this RPC is not devnet · refusing to run · change it under HOW IT WORKS");
+      $("net").textContent = "WRONG CLUSTER"; $("net").classList.add("bad"); return warn("this RPC is not devnet · refusing to run · change it under HOW IT WORKS");
     }
     const ca = await conn.getAccountInfo(await C.configPda());
     cfg = ca && C.parseConfig(ca.data);
-    if (!cfg) return warn("// Globber config not found on devnet");
+    if (!cfg) return warn("Globber config not found on devnet");
   } catch (e) {
-    $("net").textContent = "OFFLINE";
-    return warn("// can't reach the RPC (" + (e.message || e) + ") · change it under HOW IT WORKS");
+    $("net").textContent = "OFFLINE"; $("net").classList.add("bad");
+    return warn("can't reach the RPC (" + (e.message || e) + ") · change it under HOW IT WORKS");
   }
-  $("net").textContent = "LIVE";
+  $("net").textContent = "DEVNET · LIVE";
   ready = true;
   // Reconnect silently to the last wallet (wallets that register later are handled in walletApi.register).
   const last = localStorage.getItem("globber:wallet");
   const w = [...wallets].find(w => w.name === last && usable(w));
   if (w) connectTo(w, true);
   route();
+  pollMarket();
 }
 
 boot();

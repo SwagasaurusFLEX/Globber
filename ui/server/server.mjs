@@ -153,15 +153,15 @@ function readBody(req) {
 }
 
 // Extra protection on top of the UI escaping everything users type: only our own scripts run, images only from
-// our Filebase gateway (and the create form's local preview), styles and fonts only from us and Google Fonts. Connections may
+// our Filebase gateway (and the create form's local preview), styles and fonts only from us (fonts are self-hosted). Connections may
 // go to any https/wss host because users can pick their own RPC under How It Works.
 const IMG_HOSTS = fb ? `https://${fb.gateway}` : "";
 const SECURITY_HEADERS = {
   "content-security-policy": [
     "default-src 'self'",
     "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
     `img-src 'self' data: blob: ${IMG_HOSTS}`.trim(),
     "connect-src 'self' https: wss:",
     "object-src 'none'",
@@ -188,6 +188,11 @@ const FILES = {
   "/style.css": ["style.css", "text/css; charset=utf-8", "public, max-age=31536000, immutable"],
   "/dist/app.js": ["dist/app.js", "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"],
 };
+// Self-hosted fonts (OFL, licenses in fonts/). A changed font gets a new file name, so these can be cached for good.
+for (const f of ["poppins-latin-600", "poppins-latin-700", "inter-latin-400", "inter-latin-500", "inter-latin-600",
+  "jetbrains-mono-latin-400", "jetbrains-mono-latin-500", "jetbrains-mono-latin-700"]) {
+  FILES[`/fonts/${f}-normal.woff2`] = [`fonts/${f}-normal.woff2`, "font/woff2", "public, max-age=31536000, immutable"];
+}
 
 http.createServer(async (req, res) => {
   try {

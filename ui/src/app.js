@@ -882,7 +882,7 @@ async function createLaunch() {
 
 function show(v) {
   ["home", "launch", "create", "how"].forEach(k => $("v-" + k).classList.toggle("hidden", k !== (v === "fix" ? "how" : v)));
-  const nav = v === "launch" ? "home" : v;
+  const nav = v === "launch" ? "home" : v === "fix" ? "how" : v;
   document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === nav));
 }
 

@@ -164,39 +164,50 @@
   <div class="panel how" style="max-width:820px;margin:0 auto">
     <div class="h">HOW GLOBBER WORKS</div>
 
-    <p>On most launchpads the fastest buyer gets the best price, so bots win. Globber collects orders into short batches called <b>globs</b>, and <b>everyone in a glob pays the same price</b>. Speed doesn't help.</p>
-    <p class="dim">This is a <b>frequent batch auction</b>, the design economists proposed to end the speed race in stock trading (Budish, Cramton &amp; Shim, <i>Quarterly Journal of Economics</i>, 2015). Stock exchanges already open each day with a batch auction for the same reason.</p>
+    <h3>THE PROBLEM</h3>
+    <p>Solana launches are rigged. Bots get in first and get out first. They snipe the second a coin goes live and bundle across dozens of wallets, pumping it so it looks like real people are buying. Then they dump on everyone who believed it. Traders are the exit liquidity. Every coin is a rug.</p>
+    <p>It works because speed wins. Orders fill one at a time, so whoever is fastest gets the best price, and anyone can pay to jump the line. A human can't click as fast as a bot.</p>
+
+    <h3>THE FIX</h3>
+    <p>Globber doesn't fill orders one at a time. It collects them into short batches called <b>globs</b>, and <b>everyone in a glob pays the same price</b>. First in or last, same price, and the glob closes at a random moment. Speed gets bots nothing. Sniping is dead, and bundling loses its edge.</p>
+    <ul>
+      <li><b>No buying ahead of you.</b> Bundled or not, any order at any point on the curve pays the same price as everyone else in its glob.</li>
+      <li><b>No sandwiches.</b> You and the bot are in the same glob at the same price.</li>
+      <li><b>No pulled liquidity.</b> At graduation the pool's LP tokens are burned.</li>
+    </ul>
+    <p>This isn't new. Wall Street already solved it. Every trading day the New York Stock Exchange opens and closes with a batch auction: everyone's orders are collected and filled at one price, and the pros trade billions through it. Economists showed that running these auctions every fraction of a second ends the speed race between high-frequency traders (Budish, Cramton &amp; Shim, <i>Quarterly Journal of Economics</i>, 2015).</p>
+    <p>Globber brings that model to Solana to protect traders from bots.</p>
 
     <h3>A TRADE</h3>
     <ul>
       <li><b>Order.</b> Your SOL or tokens are held by the program and join the open glob.</li>
-      <li><b>Glob closes</b> after 1–2 seconds, at a random moment nobody can predict, so nobody can wait and peek.</li>
+      <li><b>Glob closes</b> after 1–2 seconds, at a random moment, so nobody can wait and peek.</li>
       <li><b>One price</b> for everyone in it.</li>
       <li><b>Claim</b> your tokens or SOL on the coin page.</li>
     </ul>
 
     <h3>THE FIRST GLOB</h3>
-    <p>Snipers strike the second a coin is created, so its first glob lasts <b>at least 60 seconds</b>, then ends at a random moment (at most ~2 min 40 s). A bot and a person who clicks 50 seconds later pay the same price.</p>
+    <p>It lasts <b>at least 60 seconds</b>, then ends at a random moment (at most ~2 min 40 s). Someone who clicks 50 seconds in pays the same as the creator.</p>
 
     <h3>GRADUATION</h3>
-    <p>When the coin raises its SOL target, it moves to a Raydium pool with the LP burned, so liquidity can never be pulled. The pool gets the <b>full target</b>; Globber's 5% is raised on top of it. Buys past the target are refunded.</p>
+    <p>When a coin hits its SOL target, it moves to a Raydium pool with the LP tokens burned. The pool gets the <b>full target</b>; Globber's 5% is raised on top. Buys past the target are refunded.</p>
 
     <h3>CREATOR SETTINGS</h3>
     <ul>
-      <li><b>Supply</b> (1 to 1 trillion): only how the coin is sliced, not what it's worth.</li>
-      <li><b>Graduation target</b> (at least 7 SOL, default 20): the SOL that goes into the Raydium pool. Less SOL means wilder price swings after graduation; more means a steadier pool.</li>
-      <li><b>Curve multiple</b> (1.5×–16×, default 8×): how much the price rises from first buy to graduation. Steeper favors early buyers. Capped near pump.fun's ~15×.</li>
+      <li><b>Supply</b> (1 to 1 trillion): how the coin is sliced, not what it's worth.</li>
+      <li><b>Graduation target</b> (at least 7 SOL, default 20): the SOL that goes into the pool. More SOL means a steadier pool.</li>
+      <li><b>Curve multiple</b> (1.5×–16×, default 8×): how much the price rises from first buy to graduation.</li>
       <li><b>Price band</b> (off, or 2–50%): the most the price can move in one glob. Extra demand is refunded.</li>
       <li><b>Creator allocation</b> (up to 50%): locked until at least 3 days after graduation, then unlocks gradually. Can be burned anytime.</li>
-      <li><b>Buy at launch:</b> the creator's buy lands in the first glob, same price as everyone.</li>
+      <li><b>Buy at launch:</b> lands in the first glob, same price as everyone.</li>
     </ul>
 
     <h3>GOOD TO KNOW</h3>
     <ul>
       <li>Every order has a slippage limit and a deadline, so it never fills at a surprise price.</li>
-      <li>No cancels: they'd let people fake big orders and pull them at the last second.</li>
-      <li>Fees: 0.1 SOL to launch · 0.5% per buy or sell · 5% on top of the target at graduation (the pool still gets the full target).</li>
-      <li>Trust <b>SOL raised</b> and the <b>price chart</b>; order counts can be faked.</li>
+      <li>No cancels, so nobody can show a big order and pull it at the last second.</li>
+      <li>Fees: 0.1 SOL to launch · 0.5% per buy or sell · 5% on top of the target at graduation.</li>
+      <li>Trust <b>SOL raised</b> and the <b>price chart</b>; holder and order counts can be faked.</li>
     </ul>
 
     <p class="dim" style="font-size:12px;margin-top:24px">Program <a class="mono-addr" id="how-program" target="_blank" rel="noopener"></a> · <a id="rpc-change">RPC: <span id="rpc-url"></span> (change)</a></p>

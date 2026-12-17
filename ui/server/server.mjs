@@ -189,7 +189,7 @@ const FILES = {
   "/dist/app.js": ["dist/app.js", "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"],
 };
 // Self-hosted fonts (OFL, licenses in fonts/). A changed font gets a new file name, so these can be cached for good.
-for (const f of ["fredoka-latin-600", "fredoka-latin-700", "bebas-neue-latin-400", "inter-latin-400", "inter-latin-500", "inter-latin-600",
+for (const f of ["rubik-wet-paint-latin-400", "fredoka-latin-600", "fredoka-latin-700", "bebas-neue-latin-400", "inter-latin-400", "inter-latin-500", "inter-latin-600",
   "jetbrains-mono-latin-400", "jetbrains-mono-latin-500", "jetbrains-mono-latin-700"]) {
   FILES[`/fonts/${f}-normal.woff2`] = [`fonts/${f}-normal.woff2`, "font/woff2", "public, max-age=31536000, immutable"];
 }

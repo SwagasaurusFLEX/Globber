@@ -4,6 +4,11 @@
    JetBrains Mono for every number, address, tag and label. All OFL, licenses in fonts/. */
 @font-face { font-family: "Fredoka"; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/fredoka-latin-600-normal.woff2) format("woff2"); }
 @font-face { font-family: "Fredoka"; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/fredoka-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "Rubik Wet Paint"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/rubik-wet-paint-latin-400-normal.woff2) format("woff2"); }
+/* Wet Paint is a color font with multicolor drips; these palettes make the drips match the text. */
+@font-palette-values --slime-white { font-family: "Rubik Wet Paint"; override-colors: 0 #eef6f1, 1 #eef6f1, 2 #eef6f1, 3 #eef6f1, 4 #eef6f1, 5 #eef6f1, 6 #eef6f1, 7 #eef6f1, 8 #eef6f1, 9 #eef6f1, 10 #eef6f1, 11 #eef6f1, 12 #eef6f1, 13 #eef6f1, 14 #eef6f1, 15 #eef6f1; }
+@font-palette-values --slime-green { font-family: "Rubik Wet Paint"; override-colors: 0 #39ff88, 1 #39ff88, 2 #39ff88, 3 #39ff88, 4 #39ff88, 5 #39ff88, 6 #39ff88, 7 #39ff88, 8 #39ff88, 9 #39ff88, 10 #39ff88, 11 #39ff88, 12 #39ff88, 13 #39ff88, 14 #39ff88, 15 #39ff88; }
+@font-palette-values --slime-red { font-family: "Rubik Wet Paint"; override-colors: 0 #ff6b6b, 1 #ff6b6b, 2 #ff6b6b, 3 #ff6b6b, 4 #ff6b6b, 5 #ff6b6b, 6 #ff6b6b, 7 #ff6b6b, 8 #ff6b6b, 9 #ff6b6b, 10 #ff6b6b, 11 #ff6b6b, 12 #ff6b6b, 13 #ff6b6b, 14 #ff6b6b, 15 #ff6b6b; }
 @font-face { font-family: "Bebas Neue"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/bebas-neue-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format("woff2"); }
@@ -41,6 +46,7 @@
   --ooze-faint: var(--line);
 
   --display: "Fredoka", "Inter", system-ui, sans-serif;
+  --slime: "Rubik Wet Paint", "Fredoka", system-ui, sans-serif;
   --impact: "Bebas Neue", "Inter", system-ui, sans-serif;
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -65,7 +71,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid var(--line); background: var(--bg-2); padding: 22px 14px; display: flex; flex-direction: column; gap: 2px; }
 .side .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; color: var(--fg); text-decoration: none; }
 .side .brand .mark { width: 26px; height: 26px; border-radius: 46% 54% 58% 42% / 52% 44% 56% 48%; background: radial-gradient(circle at 35% 30%, #c8ffdd, var(--ooze) 45%, #0e7a3c); box-shadow: 0 0 16px var(--ooze-glow); }
-.side .brand .word { font-family: var(--display); font-weight: 700; font-size: 25px; letter-spacing: 0; }
+.side .brand .word { font-family: var(--slime); font-weight: 400; font-size: 26px; letter-spacing: 0; line-height: 1.2; font-palette: --slime-white; }
 .side .by { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 4px 10px 0 46px; margin-bottom: 18px; }
 .side .by:hover { color: var(--ooze); text-decoration: none; }
 .side .grp { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 18px 10px 6px; }
@@ -125,8 +131,9 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
   66% { transform: translate(-16px, 12px) rotate(-30deg); border-radius: 40% 60% 54% 46% / 58% 40% 60% 42%; }
 }
 .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; color: var(--ooze); margin-bottom: 14px; }
-.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(34px, 3.9vw, 58px); line-height: 1.05; letter-spacing: -0.01em; margin: 0; max-width: 1120px; text-wrap: balance; color: var(--fg); }
-.hero h1 em { font-style: normal; color: var(--ooze); }
+.hero h1 { font-family: var(--slime); font-weight: 400; font-palette: --slime-white; font-size: clamp(30px, 3.4vw, 50px); line-height: 1.14; letter-spacing: 0; margin: 0; max-width: none; text-wrap: balance; color: var(--fg); }
+.hero h1 .nw { white-space: nowrap; }
+.hero h1 em { display: block; text-wrap: balance; font-style: normal; color: var(--ooze); font-palette: --slime-green; }
 .lede { color: var(--muted); font-size: 16px; max-width: 640px; margin: 16px 0 26px; }
 /* primary CTA: the one solid-green thing on the page. Glows twice on load (under 5s, WCAG 2.2.2), then holds a soft glow; brighter on hover/focus. */
 .cta-row { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin: 0 0 28px; }
@@ -180,8 +187,8 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 /* ───────── launch page ───────── */
 .lp-head { display: flex; gap: 18px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 .lp-head .blob { width: 64px; height: 64px; font-size: 14px; }
-.lp-head .name { font-family: var(--display); font-weight: 700; font-size: 38px; letter-spacing: 0; line-height: 1.15; color: var(--fg); }
-.lp-head .name.red { color: var(--red); }
+.lp-head .name { font-family: var(--slime); font-weight: 400; font-palette: --slime-white; font-size: 38px; letter-spacing: 0; line-height: 1.2; color: var(--fg); }
+.lp-head .name.red { color: var(--red); font-palette: --slime-red; }
 .lp-head .dim { font-family: var(--mono); }
 .risk-note { color: var(--red); font-size: 13px; margin-top: 8px; line-height: 1.6; }
 .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 16px; }

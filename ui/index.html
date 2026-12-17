@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GLOBBER · OOZE</title>
-<link rel="preload" href="fonts/sora-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/geist-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=6ca4419d54">
+<link rel="stylesheet" href="style.css?v=9a16e2702d">
 <script type="module" src="dist/app.js?v=ffc8603481"></script>
 </head>
 <body>
@@ -48,7 +48,6 @@
     <p class="lede">Globber collects orders into short batches called globs and fills each glob at one price. First in or last, you pay the same, so snipers and bundlers get no edge.</p>
     <div class="cta-row">
       <a class="cta" href="#/create">Glob a coin <span class="arr" aria-hidden="true">→</span></a>
-      <span class="cta-note">OPENING GLOB RUNS 60S+<br>LP BURNED AT GRADUATION</span>
     </div>
     <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="q-search" placeholder="Search coins, tickers, mints, creators..." autocomplete="off" aria-label="Search launches"></label>
   </section>
@@ -197,6 +196,7 @@
       <li><b>No sandwiches.</b> You and the bot are in the same glob at the same price.</li>
       <li><b>No pulled liquidity.</b> At graduation the pool's LP tokens are burned.</li>
     </ul>
+    <p><b>Being early still pays.</b> It's still a bonding curve, not one giant batch. The curve runs glob after glob all the way to graduation. Each glob fills at the curve's price at that point, and the net buying in it pushes the price up for the next glob. Inside a glob everyone pays the same. Across globs, the earlier you get in, the lower your price, same as any curve. Beating someone by a millisecond gets you nothing. Getting in a glob earlier does.</p>
     <p>This isn't new. Wall Street already solved it. Every trading day the New York Stock Exchange opens and closes with a batch auction: everyone's orders are collected and filled at one price, and the pros trade billions through it. Economists showed that running these auctions every fraction of a second ends the speed race between high-frequency traders (Budish, Cramton &amp; Shim, <i>Quarterly Journal of Economics</i>, 2015).</p>
     <p>Globber brings that model to Solana to protect traders from bots.</p>
 

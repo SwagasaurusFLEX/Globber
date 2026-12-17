@@ -127,7 +127,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
   66% { transform: translate(-16px, 12px) rotate(-30deg); border-radius: 40% 60% 54% 46% / 58% 40% 60% 42%; }
 }
 .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; color: var(--ooze); margin-bottom: 14px; }
-.hero h1 { font-family: var(--bulge); font-weight: 400; font-size: clamp(32px, 3.8vw, 56px); line-height: 1.08; letter-spacing: 0; margin: 0; max-width: none; text-wrap: balance; color: var(--fg); }
+.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(34px, 3.9vw, 58px); line-height: 1.05; letter-spacing: -0.01em; margin: 0; max-width: none; text-wrap: balance; color: var(--fg); }
 .hero h1 .nw { white-space: nowrap; }
 .hero h1 em { display: block; text-wrap: balance; font-style: normal; color: var(--ooze); }
 .lede { color: var(--muted); font-size: 16px; max-width: 640px; margin: 16px 0 26px; }

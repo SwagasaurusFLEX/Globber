@@ -80,7 +80,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side > a.ext { color: var(--fg-2); padding: 8px 10px; border-radius: var(--r-sm); font-size: 14px; border: 1px solid transparent; }
 .side > a.ext:hover { background: var(--surface); text-decoration: none; color: var(--fg); }
 .side > a.ext span { color: var(--muted); font-size: 12px; margin-left: 2px; }
-.social { display: flex; align-items: center; gap: 22px; margin-bottom: 16px; }
+.social { display: flex; align-items: center; justify-content: center; gap: 22px; margin-bottom: 16px; }
 .social a { display: inline-flex; color: var(--fg-2); transition: color .15s, filter .15s, transform .15s; }
 .social a:hover, .social a:focus-visible { color: var(--ooze); filter: drop-shadow(0 0 8px rgba(57, 255, 136, 0.55)); transform: translateY(-1px); text-decoration: none; }
 .social svg { width: 22px; height: 22px; fill: currentColor; }

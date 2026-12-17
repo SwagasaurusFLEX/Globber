@@ -1,8 +1,9 @@
 /* Globber UI. Dark trading-dashboard layout, Ooze green accent used sparingly.
-   Fonts are self-hosted (the CSP allows fonts only from this origin): Unbounded for headings, Inter for text,
+   Fonts are self-hosted (the CSP allows fonts only from this origin): Tilt Warp (puffy, slime-like) for headers and big text, Bebas Neue for section titles,
+   big numbers and main buttons, Inter for text,
    JetBrains Mono for every number, address, tag and label. All OFL, licenses in fonts/. */
-@font-face { font-family: "Unbounded"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/unbounded-latin-500-normal.woff2) format("woff2"); }
-@font-face { font-family: "Unbounded"; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/unbounded-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "Tilt Warp"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/tilt-warp-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Bebas Neue"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/bebas-neue-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/inter-latin-600-normal.woff2) format("woff2"); }
@@ -38,7 +39,8 @@
   --ooze-dim: var(--ooze-line);
   --ooze-faint: var(--line);
 
-  --display: "Unbounded", "Inter", system-ui, sans-serif;
+  --display: "Tilt Warp", "Inter", system-ui, sans-serif;
+  --impact: "Bebas Neue", "Inter", system-ui, sans-serif;
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   --r: 12px;
@@ -62,7 +64,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid var(--line); background: var(--bg-2); padding: 22px 14px; display: flex; flex-direction: column; gap: 2px; }
 .side .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; color: var(--fg); text-decoration: none; }
 .side .brand .mark { width: 26px; height: 26px; border-radius: 46% 54% 58% 42% / 52% 44% 56% 48%; background: radial-gradient(circle at 35% 30%, #c8ffdd, var(--ooze) 45%, #0e7a3c); box-shadow: 0 0 16px var(--ooze-glow); }
-.side .brand .word { font-family: var(--display); font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+.side .brand .word { font-family: var(--display); font-weight: 400; font-size: 22px; letter-spacing: 0; }
 .side .by { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 4px 10px 0 46px; margin-bottom: 18px; }
 .side .by:hover { color: var(--ooze); text-decoration: none; }
 .side .grp { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 18px 10px 6px; }
@@ -87,7 +89,7 @@ footer { text-align: center; font-family: var(--mono); font-size: 10.5px; letter
 button, .btn { font-family: var(--sans); font-weight: 600; font-size: 13.5px; color: var(--ooze); background: var(--ooze-soft); border: 1px solid var(--ooze-line); border-radius: 10px; padding: 9px 18px; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
 button:hover:not(:disabled) { background: var(--ooze); color: #04110a; border-color: var(--ooze); }
 button:disabled { opacity: .45; cursor: not-allowed; }
-button.big { width: 100%; padding: 14px; font-size: 15px; }
+button.big { width: 100%; padding: 12px 14px 10px; font-family: var(--impact); font-weight: 400; font-size: 24px; letter-spacing: 0.08em; line-height: 1.1; }
 button.sell { color: var(--red); background: var(--red-soft); border-color: rgba(255, 107, 107, 0.4); }
 button.sell:hover:not(:disabled) { background: var(--red); color: #1a0505; border-color: var(--red); }
 button.sm { padding: 4px 12px; font-size: 12px; border-radius: 999px; }
@@ -107,7 +109,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 
 /* ───────── panels ───────── */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 20px; }
-.h { font-family: var(--mono); font-size: 11px; letter-spacing: 0.16em; color: var(--ooze); margin: 0 0 14px; display: flex; align-items: center; gap: 10px; }
+.h { font-family: var(--impact); font-size: 22px; letter-spacing: 0.05em; line-height: 1; color: var(--fg); margin: 0 0 16px; display: flex; align-items: center; gap: 10px; }
 
 /* ───────── home: hero ───────── */
 .hero { position: relative; padding: 40px 0 30px; isolation: isolate; }
@@ -122,7 +124,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
   66% { transform: translate(-16px, 12px) rotate(-30deg); border-radius: 40% 60% 54% 46% / 58% 40% 60% 42%; }
 }
 .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; color: var(--ooze); margin-bottom: 14px; }
-.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(24px, 2.7vw, 38px); line-height: 1.18; letter-spacing: -0.015em; margin: 0; max-width: 900px; text-wrap: balance; color: var(--fg); }
+.hero h1 { font-family: var(--display); font-weight: 400; font-size: clamp(30px, 3.4vw, 50px); line-height: 1.1; letter-spacing: -0.005em; margin: 0; max-width: 1120px; text-wrap: balance; color: var(--fg); }
 .hero h1 em { font-style: normal; color: var(--ooze); }
 .lede { color: var(--muted); font-size: 16px; max-width: 640px; margin: 16px 0 26px; }
 .search { display: flex; align-items: center; gap: 10px; max-width: 720px; padding: 0 18px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); transition: border-color .15s, box-shadow .15s; }
@@ -145,7 +147,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 .item.risky { border-color: rgba(255, 107, 107, 0.35); }
 .item .lab { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em; color: var(--muted); }
 .item .lab b { color: var(--ooze); font-weight: 500; }
-.item .ttl { font-weight: 600; font-size: 15.5px; color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .ttl { font-family: var(--display); font-weight: 400; font-size: 17px; letter-spacing: 0.01em; color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .ttl .tick { font-family: var(--mono); font-weight: 400; font-size: 12.5px; color: var(--muted); margin-left: 8px; }
 .item .desc { color: var(--muted); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .desc .num { font-family: var(--mono); color: var(--fg-2); font-size: 12.5px; }
@@ -167,14 +169,14 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 /* ───────── launch page ───────── */
 .lp-head { display: flex; gap: 18px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 .lp-head .blob { width: 64px; height: 64px; font-size: 14px; }
-.lp-head .name { font-family: var(--display); font-weight: 700; font-size: 26px; letter-spacing: -0.01em; line-height: 1.15; color: var(--fg); }
+.lp-head .name { font-family: var(--display); font-weight: 400; font-size: 34px; letter-spacing: 0; line-height: 1.15; color: var(--fg); }
 .lp-head .name.red { color: var(--red); }
 .lp-head .dim { font-family: var(--mono); }
 .risk-note { color: var(--red); font-size: 13px; margin-top: 8px; line-height: 1.6; }
 .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 16px; }
 .tile { border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; background: var(--surface); }
 .tile .k { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em; color: var(--muted); }
-.tile .v { font-family: var(--mono); font-weight: 500; font-size: 21px; line-height: 1.3; margin-top: 4px; color: var(--fg); }
+.tile .v { font-family: var(--impact); font-weight: 400; font-size: 32px; letter-spacing: 0.03em; line-height: 1.1; margin-top: 6px; color: var(--fg); }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
 canvas { width: 100%; height: 240px; display: block; }
 .kv { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; padding: 7px 0; border-bottom: 1px solid var(--line); }
@@ -271,7 +273,7 @@ td.side-b { color: var(--ooze); } td.side-s { color: var(--red); }
 
 /* how it works */
 .how p, .how li { color: var(--fg-2); line-height: 1.7; font-size: 15px; }
-.how h3 { font-family: var(--mono); font-weight: 500; font-size: 12px; letter-spacing: 0.16em; color: var(--ooze); margin: 30px 0 8px; scroll-margin-top: 80px; }
+.how h3 { font-family: var(--impact); font-weight: 400; font-size: 30px; letter-spacing: 0.05em; line-height: 1.05; color: var(--ooze); margin: 34px 0 8px; scroll-margin-top: 80px; }
 .how ul { margin: 6px 0 12px; padding-left: 20px; }
 .how li { margin: 5px 0; }
 .how b { color: var(--fg); font-weight: 600; }

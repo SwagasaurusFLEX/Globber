@@ -2,8 +2,8 @@
 
 Built on `@solana/web3.js` v3, so keypairs, address derivation, signing and serialization are async.
 
-Static site: `index.html`, `style.css`, the bundled `dist/app.js` and self-hosted fonts in `fonts/` (Unbounded,
-Inter, JetBrains Mono; OFL, licenses alongside). Talks to the Globber program on
+Static site: `index.html`, `style.css`, the bundled `dist/app.js` and self-hosted fonts in `fonts/` (Tilt Warp,
+Bebas Neue, Inter, JetBrains Mono; OFL, licenses alongside). Talks to the Globber program on
 **devnet only**. It checks the genesis hash at startup and refuses any other cluster.
 
 - `src/chain.js`: addresses, account parsers, instruction builders, the clearing math and the close

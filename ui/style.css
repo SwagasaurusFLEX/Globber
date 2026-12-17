@@ -1,8 +1,9 @@
 /* Globber UI. Dark trading-dashboard layout, Ooze green accent used sparingly.
-   Fonts are self-hosted (the CSP allows fonts only from this origin): Tilt Warp (puffy, slime-like) for headers and big text, Bebas Neue for section titles,
+   Fonts are self-hosted (the CSP allows fonts only from this origin): Fredoka (bold, round, bubbly) for headers and big text, Bebas Neue for section titles,
    big numbers and main buttons, Inter for text,
    JetBrains Mono for every number, address, tag and label. All OFL, licenses in fonts/. */
-@font-face { font-family: "Tilt Warp"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/tilt-warp-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Fredoka"; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/fredoka-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "Fredoka"; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/fredoka-latin-700-normal.woff2) format("woff2"); }
 @font-face { font-family: "Bebas Neue"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/bebas-neue-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format("woff2"); }
@@ -39,7 +40,7 @@
   --ooze-dim: var(--ooze-line);
   --ooze-faint: var(--line);
 
-  --display: "Tilt Warp", "Inter", system-ui, sans-serif;
+  --display: "Fredoka", "Inter", system-ui, sans-serif;
   --impact: "Bebas Neue", "Inter", system-ui, sans-serif;
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -64,7 +65,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid var(--line); background: var(--bg-2); padding: 22px 14px; display: flex; flex-direction: column; gap: 2px; }
 .side .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; color: var(--fg); text-decoration: none; }
 .side .brand .mark { width: 26px; height: 26px; border-radius: 46% 54% 58% 42% / 52% 44% 56% 48%; background: radial-gradient(circle at 35% 30%, #c8ffdd, var(--ooze) 45%, #0e7a3c); box-shadow: 0 0 16px var(--ooze-glow); }
-.side .brand .word { font-family: var(--display); font-weight: 400; font-size: 22px; letter-spacing: 0; }
+.side .brand .word { font-family: var(--display); font-weight: 700; font-size: 25px; letter-spacing: 0; }
 .side .by { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 4px 10px 0 46px; margin-bottom: 18px; }
 .side .by:hover { color: var(--ooze); text-decoration: none; }
 .side .grp { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em; color: var(--muted); padding: 18px 10px 6px; }
@@ -124,7 +125,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
   66% { transform: translate(-16px, 12px) rotate(-30deg); border-radius: 40% 60% 54% 46% / 58% 40% 60% 42%; }
 }
 .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; color: var(--ooze); margin-bottom: 14px; }
-.hero h1 { font-family: var(--display); font-weight: 400; font-size: clamp(30px, 3.4vw, 50px); line-height: 1.1; letter-spacing: -0.005em; margin: 0; max-width: 1120px; text-wrap: balance; color: var(--fg); }
+.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(34px, 3.9vw, 58px); line-height: 1.05; letter-spacing: -0.01em; margin: 0; max-width: 1120px; text-wrap: balance; color: var(--fg); }
 .hero h1 em { font-style: normal; color: var(--ooze); }
 .lede { color: var(--muted); font-size: 16px; max-width: 640px; margin: 16px 0 26px; }
 .search { display: flex; align-items: center; gap: 10px; max-width: 720px; padding: 0 18px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); transition: border-color .15s, box-shadow .15s; }
@@ -147,7 +148,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 .item.risky { border-color: rgba(255, 107, 107, 0.35); }
 .item .lab { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em; color: var(--muted); }
 .item .lab b { color: var(--ooze); font-weight: 500; }
-.item .ttl { font-family: var(--display); font-weight: 400; font-size: 17px; letter-spacing: 0.01em; color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .ttl { font-family: var(--display); font-weight: 600; font-size: 19px; letter-spacing: 0.01em; color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .ttl .tick { font-family: var(--mono); font-weight: 400; font-size: 12.5px; color: var(--muted); margin-left: 8px; }
 .item .desc { color: var(--muted); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .desc .num { font-family: var(--mono); color: var(--fg-2); font-size: 12.5px; }
@@ -169,7 +170,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 /* ───────── launch page ───────── */
 .lp-head { display: flex; gap: 18px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 .lp-head .blob { width: 64px; height: 64px; font-size: 14px; }
-.lp-head .name { font-family: var(--display); font-weight: 400; font-size: 34px; letter-spacing: 0; line-height: 1.15; color: var(--fg); }
+.lp-head .name { font-family: var(--display); font-weight: 700; font-size: 38px; letter-spacing: 0; line-height: 1.15; color: var(--fg); }
 .lp-head .name.red { color: var(--red); }
 .lp-head .dim { font-family: var(--mono); }
 .risk-note { color: var(--red); font-size: 13px; margin-top: 8px; line-height: 1.6; }

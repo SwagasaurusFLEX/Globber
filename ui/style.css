@@ -5,6 +5,7 @@
 @font-face { font-family: "Fredoka"; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/fredoka-latin-600-normal.woff2) format("woff2"); }
 @font-face { font-family: "Fredoka"; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/fredoka-latin-700-normal.woff2) format("woff2"); }
 @font-face { font-family: "Bagel Fat One"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/bagel-fat-one-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Saira Semi Condensed"; font-weight: 800; font-style: normal; font-display: swap; src: url(fonts/saira-semi-condensed-latin-800-normal.woff2) format("woff2"); }
 @font-face { font-family: "Bebas Neue"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/bebas-neue-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format("woff2"); }
@@ -42,6 +43,7 @@
   --ooze-faint: var(--line);
 
   --display: "Fredoka", "Inter", system-ui, sans-serif;
+  --head: "Saira Semi Condensed", "Inter", system-ui, sans-serif;
   --bulge: "Bagel Fat One", "Fredoka", system-ui, sans-serif;
   --impact: "Bebas Neue", "Inter", system-ui, sans-serif;
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -127,7 +129,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
   66% { transform: translate(-16px, 12px) rotate(-30deg); border-radius: 40% 60% 54% 46% / 58% 40% 60% 42%; }
 }
 .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em; color: var(--ooze); margin-bottom: 14px; }
-.hero h1 { font-family: var(--display); font-weight: 700; font-size: clamp(34px, 3.9vw, 58px); line-height: 1.05; letter-spacing: -0.01em; margin: 0; max-width: none; text-wrap: balance; color: var(--fg); }
+.hero h1 { font-family: var(--head); font-weight: 800; font-size: clamp(38px, 4.4vw, 64px); line-height: 1.02; letter-spacing: -0.005em; margin: 0; max-width: none; text-wrap: balance; color: var(--fg); }
 .hero h1 .nw { white-space: nowrap; }
 .hero h1 em { display: block; text-wrap: balance; font-style: normal; color: var(--ooze); }
 .lede { color: var(--muted); font-size: 16px; max-width: 640px; margin: 16px 0 26px; }
@@ -161,7 +163,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 .item.risky { border-color: rgba(255, 107, 107, 0.35); }
 .item .lab { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em; color: var(--muted); }
 .item .lab b { color: var(--ooze); font-weight: 500; }
-.item .ttl { font-family: var(--display); font-weight: 600; font-size: 19px; letter-spacing: 0.01em; color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .ttl { font-family: var(--head); font-weight: 800; font-size: 21px; letter-spacing: 0.01em; color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .ttl .tick { font-family: var(--mono); font-weight: 400; font-size: 12.5px; color: var(--muted); margin-left: 8px; }
 .item .desc { color: var(--muted); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .desc .num { font-family: var(--mono); color: var(--fg-2); font-size: 12.5px; }
@@ -183,7 +185,7 @@ a.tag:hover { text-decoration: none; border-color: var(--ooze-line); color: var(
 /* ───────── launch page ───────── */
 .lp-head { display: flex; gap: 18px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 .lp-head .blob { width: 64px; height: 64px; font-size: 14px; }
-.lp-head .name { font-family: var(--bulge); font-weight: 400; font-size: 38px; letter-spacing: 0; line-height: 1.2; color: var(--fg); }
+.lp-head .name { font-family: var(--head); font-weight: 800; font-size: 44px; letter-spacing: 0; line-height: 1.1; color: var(--fg); }
 .lp-head .name.red { color: var(--red); }
 .lp-head .dim { font-family: var(--mono); }
 .risk-note { color: var(--red); font-size: 13px; margin-top: 8px; line-height: 1.6; }

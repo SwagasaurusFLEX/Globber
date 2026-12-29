@@ -5,6 +5,7 @@
 // Written for @solana/web3.js v3: address derivation is async, bytes are Uint8Array (no Buffer).
 
 import { PublicKey, TransactionInstruction, ComputeBudgetProgram, SystemProgram, SYSVAR_RENT_PUBKEY, VersionedTransaction } from "@solana/web3.js";
+import * as M from "./math.js";
 
 export const PROGRAM_ID = new PublicKey("BoDkFk8p1crfAc43ZFdfvH7Xp1bqW37TG4wsEBg4MPM7");
 export const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
@@ -310,90 +311,15 @@ export async function ixClaimVested({ creator, launch, mint }) {
   ], DISC["ix:claim_vested"]);
 }
 
-// ───────────── clearing math (crates/globber-math/src/clear.rs) ─────────────
+// ───────────── clearing math and close rule: src/math.js (one copy, parity-tested against the Rust crate) ─────────────
 
-const BPS = 10_000n;
-const min = (a, b) => (a < b ? a : b);
+export { clear, buyFee, buyerFill, sellerFill, buyFeesEarned, limitOk, limitFor, parseSlotHashes, flipValue, closeWindow, CAP, CAP_NAMES, clearCase, direction, MathError } from "./math.js";
 
-/** Clear one glob: B = buy quote (net of fee), S = sell base. Throws on an invalid state. */
-export function clear(curve, params, B, S) {
-  const q = curve.quote, t = curve.base, C = params.graduationQuote;
-  if (q === 0n || t === 0n) throw new Error("InvalidCurve");
-  if (q > C) throw new Error("AlreadyGraduated"); // exactly C: a reopened launch (reopen_curve)
-  if (B === 0n && S === 0n) throw new Error("EmptyGlob");
-  let be = B, se = S, cap = 0;
-  const band = BigInt(params.bandBps || 0);
-  if (band > 0n) {
-    const up = BPS + band;
-    if ((q + B) * BPS * t > q * up * (t + S)) {
-      be = min((q * up * (t + S)) / (BPS * t) - q, B); cap = 1;
-    } else if ((q + B) * up * t < BPS * q * (t + S)) {
-      se = min(((q + B) * up * t) / (BPS * q) - t, S); cap = 2;
-    }
-  }
-  const qa = x => (q + x) - (se * (q + x)) / (t + se);
-  if (qa(be) >= C) {
-    let x = min((C * (t + se)) / t - q, be);
-    while (qa(x) > C) x -= 1n;
-    while (x < be && qa(x + 1n) <= C) x += 1n;
-    be = x; cap = 3;
-  }
-  const pn = q + be, pd = t + se;
-  const tb = (be * pd) / pn, qs = (se * pn) / pd;
-  return { buyTotal: B, sellTotal: S, buyEff: be, sellEff: se, priceNum: pn, priceDen: pd, tokensToBuyers: tb,
-    quoteToSellers: qs, curveAfter: { quote: pn - qs, base: pd - tb }, cap };
-}
-
-export const buyFee = (amount, feeBps) => (amount * BigInt(feeBps) + BPS - 1n) / BPS;
-
-export function buyerFill(c, amount, feePaid) {
-  const unfilled = c.buyTotal - c.buyEff;
-  return { tokens: (amount * c.buyEff * c.priceDen) / (c.buyTotal * c.priceNum), quoteRefund: (amount * unfilled) / c.buyTotal, feeRefund: (feePaid * unfilled) / c.buyTotal };
-}
-
-export function sellerFill(c, amount, feeBps) {
-  const gross = (amount * c.sellEff * c.priceNum) / (c.sellTotal * c.priceDen);
-  const fee = (gross * BigInt(feeBps) + BPS - 1n) / BPS;
-  return { gross, fee, quoteNet: gross - fee, baseRefund: (amount * (c.sellTotal - c.sellEff)) / c.sellTotal };
-}
-
-/** Limit that passes iff the glob's price is at most (buy) / at least (sell) `price` moved by `slipBps`. */
-export function limitFor(priceNum, priceDen, sell, slipBps) {
-  const f = BigInt(sell ? 10_000 - slipBps : 10_000 + slipBps);
-  let quote = sell ? (priceNum * f) / BPS : (priceNum * f + BPS - 1n) / BPS, base = priceDen;
-  const MAX = (1n << 64n) - 1n;
-  while (quote > MAX || base > MAX) { quote >>= 1n; base >>= 1n; }
-  return { quote: quote < 1n ? 1n : quote, base: base < 1n ? 1n : base };
-}
-
-// ───────────── close oracle (programs/globber/src/oracle.rs) ─────────────
-
-/** Parse the SlotHashes sysvar into a Map(slot -> 32-byte hash). */
-export function parseSlotHashes(d) {
-  const v = new DataView(d.buffer, d.byteOffset, d.byteLength), m = new Map();
-  const n = Math.min(Number(v.getBigUint64(0, true)), Math.floor((d.length - 8) / 40));
-  for (let i = 0; i < n; i++) m.set(v.getBigUint64(8 + i * 40, true), d.subarray(16 + i * 40, 48 + i * 40));
-  return m;
-}
-
-/**
- * Has the open glob closed before `now`? Returns the close slot, or null. Same rule as the program:
- * the first non-skipped slot c in [open+min-1, open+max-2] whose flip says close, else open+max-1.
- */
-export async function closedAt(L, launchKey, hashes, now) {
-  const minS = BigInt(Math.max(L.openMinSlots, 1)), maxS = BigInt(Math.max(L.openMaxSlots, L.openMinSlots, 1));
-  const first = L.openSlot + minS - 1n, last = L.openSlot + maxS - 1n;
-  const start = first > L.openCheckedTo ? first : L.openCheckedTo;
-  const lk = launchKey.toBytes(), id = u64le(L.openGlobId);
-  for (let c = start; c < now && c <= last; c++) {
-    if (c === last) return last;
-    const h = hashes.get(c);
-    if (!h) continue;
-    const x = new DataView((await sha256(h, lk, id)).buffer).getBigUint64(0, true);
-    if (x < L.openThreshold) return c;
-  }
-  return null;
-}
+/** Has the open glob closed before `now`? Returns the close slot, or null (oracle.rs closed_at, on Launch fields). */
+export const closedAt = (L, launchKey, hashes, now) => M.closedAt({
+  launch: launchKey.toBytes(), globId: L.openGlobId, openSlot: L.openSlot, minSlots: L.openMinSlots, maxSlots: L.openMaxSlots,
+  threshold: L.openThreshold, checkedTo: L.openCheckedTo,
+}, hashes, now);
 
 // ───────────── formatting ─────────────
 

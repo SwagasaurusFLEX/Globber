@@ -5,7 +5,8 @@
   "description": "Globber front-end (devnet, web3.js v3 + Wallet Standard). Bundle with npm run build; dist/ is committed so the site stays static.",
   "scripts": {
     "build": "esbuild src/app.js --bundle --format=esm --minify --target=es2022 --outfile=dist/app.js && node stamp.mjs",
-    "watch": "esbuild src/app.js --bundle --format=esm --sourcemap --target=es2022 --outfile=dist/app.js --watch"
+    "watch": "esbuild src/app.js --bundle --format=esm --sourcemap --target=es2022 --outfile=dist/app.js --watch",
+    "test": "node --test test/math.test.mjs test/glob-ui.test.mjs test/chart.test.mjs"
   },
   "dependencies": {
     "@solana/web3.js": "3.2.1"

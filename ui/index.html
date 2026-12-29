@@ -7,8 +7,8 @@
 <link rel="preload" href="fonts/geist-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=b7558f6ca2">
-<script type="module" src="dist/app.js?v=97c117b0f9"></script>
+<link rel="stylesheet" href="style.css?v=d255a2ee46">
+<script type="module" src="dist/app.js?v=48c5f21741"></script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute"><filter id="goo"><feGaussianBlur in="SourceGraphic" stdDeviation="4" result="b"/><feColorMatrix in="b" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9"/></filter></svg>
@@ -22,6 +22,7 @@
   <a href="#/create" data-nav="create">Glob a coin</a>
   <div class="grp">GLOP</div>
   <a href="#/how" data-nav="how">How it works</a>
+  <a href="#/verify" data-nav="verify">Verify a glob</a>
   <a class="ext" href="https://github.com/SwagasaurusFLEX/Globber/blob/main/SPEC.md" target="_blank" rel="noopener">Docs <span aria-hidden="true">↗</span></a>
   <div class="side-foot">
     <div class="social">
@@ -83,9 +84,9 @@
   </div>
 
   <div class="tiles">
-    <div class="tile"><div class="k">PRICE (SOL)</div><div class="v" id="t-price">–</div></div>
-    <div class="tile"><div class="k">MARKET CAP</div><div class="v" id="t-mcap">–</div></div>
-    <div class="tile"><div class="k">RAISED</div><div class="v" id="t-raised">–</div></div>
+    <div class="tile"><div class="k">PRICE</div><div class="v" id="t-price">–</div><div class="v2" id="t-price-sol"></div></div>
+    <div class="tile"><div class="k">MARKET CAP</div><div class="v" id="t-mcap">–</div><div class="v2" id="t-mcap-sol"></div></div>
+    <div class="tile"><div class="k">RAISED</div><div class="v" id="t-raised">–</div><div class="v2" id="t-raised-sol"></div></div>
     <div class="tile"><div class="k">GLOBS</div><div class="v" id="t-globs">–</div></div>
     <div class="tile"><div class="k">CURVE SOLD</div><div class="v" id="t-sold">–</div></div>
   </div>
@@ -93,12 +94,23 @@
   <div class="cols">
     <div>
       <div class="panel" style="margin-bottom:18px">
-        <div class="h">CLEARING PRICE PER GLOB</div>
-        <canvas id="chart"></canvas>
+        <div class="ch-head">
+          <div><div class="ch-ranges" id="ch-unit" role="group" aria-label="What the chart shows"><button type="button" data-u="price" aria-pressed="true">Price</button><button type="button" data-u="mcap" aria-pressed="false">Market cap</button></div><div class="ch-now"><b id="ch-price">–</b> <small id="ch-sol"></small> <span id="ch-change" class="dim"></span></div></div>
+          <div class="ch-ranges" id="ch-ranges" role="group" aria-label="Time range"></div>
+        </div>
+        <div class="ch-box" id="ch-box" tabindex="0" aria-label="Price chart. Use the left and right arrow keys to read prices.">
+          <div id="chart"></div><i id="ch-line" class="hidden"></i><i id="ch-dot" class="hidden"></i><div id="ch-tip" class="hidden"></div>
+        </div>
+        <div class="dim" id="ch-note" style="font-size:12px;margin-top:8px"></div>
+      </div>
+      <div class="panel" style="margin-bottom:18px">
+        <div class="h">GLOB HISTORY</div>
+        <div id="hist"></div>
         <div class="kv" style="margin-top:10px;border:0"><span class="k">GRADUATION → RAYDIUM</span><span id="grad-txt">–</span></div>
         <div class="bar" style="height:12px;margin-top:4px"><i id="grad-bar"></i></div>
         <div class="lp-actions" id="lp-actions"></div>
       </div>
+      <div class="panel vpanel hidden" id="verify" style="margin-bottom:18px"></div>
       <div class="panel" style="margin-bottom:18px">
         <div class="h">GLOBS</div>
         <div class="globs" id="globs"></div>
@@ -112,9 +124,11 @@
         </div>
       </div>
       <div class="panel">
-        <div class="h">MY ORDERS <a class="tag hidden" id="claim-all" style="margin-left:10px">CLAIM ALL</a></div>
+        <div class="h">MY POSITIONS <a class="tag hidden" id="claim-all" style="margin-left:10px">CLAIM ALL</a></div>
         <table><thead><tr><th>GLOB</th><th>SIDE</th><th>AMOUNT</th><th>CLEARED AT</th><th>RECEIVED</th><th>STATUS</th></tr></thead><tbody id="orders"></tbody></table>
       </div>
+      <div class="panel" style="margin-top:18px"><div id="m-live"></div></div>
+      <div class="panel" style="margin-top:18px"><div id="m-flips"></div></div>
     </div>
 
     <div>
@@ -164,9 +178,10 @@
     <input type="text" id="c-supply" value="1,000,000,000" inputmode="numeric">
     <div class="hint" id="c-supply-hint">any whole number from 1 to 1,000,000,000,000 · fixed forever · doesn't change the price in SOL, only how it's split</div>
     <div class="two">
-      <div><label class="f">GRADUATION TARGET · <span id="c-target-val">20</span> SOL · <span id="c-target-vibe">LIVELY</span></label><input type="range" id="c-target-slider" min="7" max="200" step="1" value="20"><input type="text" id="c-target" value="20" inputmode="decimal"><div class="hint" id="c-target-hint">SOL that goes into the Raydium pool at graduation</div></div>
+      <div><label class="f">GRADUATION TARGET · <span id="c-target-val">170 SOL</span></label><input type="range" id="c-target-slider" min="50" max="400" step="1" value="170"><input type="text" id="c-target" value="170" inputmode="decimal"><div class="hint" id="c-target-hint">SOL that goes into the Raydium pool at graduation</div></div>
       <div><label class="f">CURVE MULTIPLE · <span id="c-mult-val">8</span>×</label><input type="range" id="c-mult-slider" min="1.5" max="16" step="0.1" value="8"><input type="text" id="c-mult" value="8" inputmode="decimal"><div class="hint" id="c-mult-hint">the price rises 700% from the first buy to graduation</div></div>
     </div>
+    <div class="caps"><div><span>STARTS AT</span><b id="c-cap-start">–</b><small id="c-cap-start-sol"></small></div><div><span>GRADUATES AT</span><b id="c-cap-grad">–</b><small id="c-cap-grad-sol"></small></div><p class="hint" id="c-cap-hint"></p></div>
     <div class="two">
       <div><label class="f">PRICE BAND PER GLOB (%)</label><input type="text" id="c-band" value="0" inputmode="decimal"><div class="hint" id="c-band-hint">the most the price can rise or fall in one glob · 0 = no cap</div></div>
       <div><label class="f">CREATOR ALLOCATION (%)</label><input type="text" id="c-alloc" value="0" inputmode="decimal"><div class="hint" id="c-alloc-hint">vested, publicly visible</div></div>
@@ -189,6 +204,22 @@
 </div>
 
 <!-- HOW -->
+<!-- VERIFY -->
+<div class="shell hidden" id="v-verify">
+  <div class="panel verify-page">
+    <div class="eyebrow">FAIRNESS</div>
+    <div class="h">VERIFY A GLOB</div>
+    <p class="fg">Every glob's price, fills and close slot can be recomputed from what the chain recorded. Pick a launch and a glob: the page reruns the program's own clearing math and close rule in your browser and checks each number against the chain.</p>
+    <label class="f" for="vg-launch">LAUNCH ADDRESS OR MINT</label>
+    <input type="text" id="vg-launch" placeholder="launch or mint address" autocomplete="off">
+    <label class="f" for="vg-id">GLOB ID</label>
+    <input type="text" id="vg-id" placeholder="e.g. 12" inputmode="numeric" autocomplete="off">
+    <div class="err" id="vg-err"></div>
+    <button id="vg-go">VERIFY</button>
+    <p class="note">Or open any launch and click a bar in its glob history.</p>
+  </div>
+</div>
+
 <div class="shell hidden" id="v-how">
   <div class="panel how" style="max-width:820px;margin:0 auto">
     <div class="h">HOW GLOBBER WORKS</div>
@@ -225,7 +256,8 @@
     <h3>CREATOR SETTINGS</h3>
     <ul>
       <li><b>Supply</b> (1 to 1 trillion): how the coin is sliced, not what it's worth.</li>
-      <li><b>Graduation target</b> (at least 7 SOL, default 20): the SOL that goes into the pool. More SOL means a steadier pool.</li>
+      <li><b>Graduation target</b> (default 170 SOL): the SOL that goes into the pool. More SOL means a steadier pool.</li>
+      <li><b>Starting market cap</b> (at least 80 SOL): set by the target and the multiple. A higher start makes it cost more to grab a big share early.</li>
       <li><b>Curve multiple</b> (1.5×–16×, default 8×): how much the price rises from first buy to graduation.</li>
       <li><b>Price band</b> (off, or 2–50%): the most the price can move in one glob. Extra demand is refunded.</li>
       <li><b>Creator allocation</b> (up to 50%): locked until at least 3 days after graduation, then unlocks gradually. Can be burned anytime.</li>

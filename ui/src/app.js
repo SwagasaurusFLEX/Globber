@@ -3,11 +3,20 @@
 
 import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import * as C from "./chain.js";
+import * as M from "./math.js";
+import { History } from "./history.js";
+import { curvesBefore, verifyClearing, verifyLaunch, verifyClose, closeRule, verifyFill, verifyOrders } from "./verify.js";
+import * as UI from "./glob-ui.js";
+import { RANGES, chartSvg, priceSeries, slotClock } from "./chart.js";
+import { PYTH_SOL_USD, amountText, approx, launchCaps, parsePyth, plain, priceText, setRate, solUnder, targetFor, usdUnder } from "./usd.js";
 
 const DEFAULT_RPC = "https://api.devnet.solana.com";
 const DEADLINE_SLOTS = 150n;
 const CU = 400_000;
 const MAX_SUPPLY = 1_000_000_000_000n;
+// Lowest starting market cap the create form allows (~$5K at $60 a SOL), so early buyers can't take a big share for
+// pocket change. Only this form checks it: the program itself accepts any target from MIN_TARGET_SOL up.
+const MIN_START_CAP_SOL = 80;
 const MIN_TARGET_SOL = 7; // program minimum (MIN_GRADUATION_TARGET); smaller pools swing too hard (SPEC 15.4)
 // Supply slider stops: 1, 2, 5, 10, 20, 50 ... 1 trillion (37 stops, log scale).
 const SUPPLY_STOPS = Array.from({ length: 37 }, (_, i) => [1n, 2n, 5n][i % 3] * 10n ** BigInt(Math.floor(i / 3)));
@@ -22,8 +31,6 @@ const fmt = (x, d = 2) => Number(x).toLocaleString(undefined, { minimumFractionD
 const fmtCount = t => t >= 1e12 ? fmt(t / 1e12, 2) + "T" : t >= 1e9 ? fmt(t / 1e9, 2) + "B" : t >= 1e6 ? fmt(t / 1e6, 2) + "M"
   : t >= 1e3 ? fmt(t / 1e3, 1) + "K" : t >= 1 ? fmt(t, 2) : t > 0 ? String(+t.toPrecision(3)) : "0";
 const fmtTok = units => fmtCount(C.tokens(units));
-// SOL per token: plain decimals when readable (30.12, 0.004521), scientific when tiny (1.306e-9).
-const fmtPrice = p => (!(p > 0) ? "–" : p >= 1 ? fmt(p, 2) : p >= 1e-4 ? String(+p.toPrecision(4)) : p.toExponential(3));
 const commas = n => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 /** The supply box: whole tokens, 1 to 1 trillion, commas allowed. Null if invalid. */
 function supplyTokens() {
@@ -280,7 +287,7 @@ function renderGrid() {
       <div class="body">
         <div class="lab">${label}</div>
         <div class="ttl">${esc(x.meta.name)}<span class="tick">$${esc(x.meta.symbol)}</span></div>
-        <div class="desc">price <span class="num">${fmtPrice(spot(L))}</span> SOL · raised <span class="num">${fmt(C.sol(L.status ? target(L) : raised(L)))} / ${fmt(C.sol(target(L)))}</span> SOL · <span class="num">${globs}</span> globs</div>
+        <div class="desc">price <span class="num">${priceText(spot(L))}</span> · raised <span class="num">${fmt(C.sol(L.status ? target(L) : raised(L)))} / ${fmt(C.sol(target(L)))}</span> SOL${approx(C.sol(target(L)))} · <span class="num">${globs}</span> globs</div>
         <div class="meter"><i style="width:${pct}%"></i></div>
       </div>
       <div class="chips">${chips.join("")}</div></a>`;
@@ -301,6 +308,26 @@ function renderStats() {
   setText("st-new", String(slotNow ? xs.filter(x => x.L.createdSlot + C.SLOTS_PER_DAY >= slotNow).length : 0));
 }
 
+/** The buy box's amount in SOL, for its dollar value. */
+const typedSol = () => parseFloat($("amt").value) || 0;
+
+/** The SOL/USD rate, from Pyth's on-chain account, every 30 s. Failing twice in a row falls back to SOL. */
+async function pollRate() {
+  const key = new PublicKey(PYTH_SOL_USD);
+  for (let misses = 0; ;) {
+    let r = 0;
+    try { const a = await conn.getAccountInfo(key); if (a) r = parsePyth(a.data, a.owner.toBase58(), Date.now() / 1000); } catch (e) { console.warn("SOL/USD", e); }
+    misses = r ? 0 : misses + 1;
+    if (r || misses > 1) {
+      setRate(r);
+      if (!$("v-home").classList.contains("hidden")) renderGrid();
+      renderCreateHints();
+      if (cur?.L && !$("v-launch").classList.contains("hidden")) { renderLaunch(); renderOrders(); if (cur.verifyId != null) renderVerify(); }
+    }
+    await sleep(30_000);
+  }
+}
+
 /** Refresh the launch list and the slot: every 15 s on the home page, every 60 s elsewhere (the launch page polls its own launch). */
 async function pollMarket() {
   for (;;) {
@@ -314,86 +341,150 @@ async function pollMarket() {
 
 // ───────────── launch page ─────────────
 
-function histKey(k) { return "globber:hist:" + k; }
-function loadHist(k) {
-  try {
-    const h = JSON.parse(localStorage.getItem(histKey(k)) || "null");
-    if (h) return { lastSig: h.lastSig, globs: new Map(h.globs.map(g => [g.id, g])) };
-  } catch {}
-  return { lastSig: null, globs: new Map() };
-}
-function saveHist(k, h) {
-  localStorage.setItem(histKey(k), JSON.stringify({ lastSig: h.lastSig, globs: [...h.globs.values()] }));
-}
-
-async function openLaunch(keyStr) {
+async function openLaunch(keyStr, verifyId = null) {
   const my = gen;
   let key;
   try { key = new PublicKey(keyStr); } catch { return go("home"); }
+  try { localStorage.removeItem("globber:hist:" + keyStr); } catch {} // the old, price-only history cache
   cur = { key, keyStr, L: null, meta: launches.get(keyStr)?.meta, slot: 0n, closedSlot: null, orders: [], globs: new Map(),
-    hist: loadHist(keyStr), side: cur?.side || "buy", tokenBal: 0n, hashesAt: 0 };
+    hist: new History(conn, key, { fast: rpcUrl !== DEFAULT_RPC }), side: cur?.side || "buy", tokenBal: 0n,
+    wsAt: 0, flips: [], flipCache: new Map(), you: "", verifyId, verifyOwner: "", verifyClose: null, globAccount: null, verdicts: new Map() };
+  const vp = $("verify"); vp.classList.add("hidden"); vp.innerHTML = ""; vp.dataset.html = ""; // from a previous launch
+  $("chart").innerHTML = ""; chartNow = null; setText("ch-price", "–"); setText("ch-change", ""); setText("ch-note", "");
   show("launch");
   await tickLaunch(my);
   if (my !== gen || !cur.L) return;
   await refreshMint();
   renderHead(); setSide(cur.side);
   refreshMine();
-  backfillHistory(my);
-  (async () => { while (my === gen) { await sleep(2000); if (my !== gen) break; await tickLaunch(my).catch(console.error); } })();
+  subscribe(my);
+  syncHistory(my);
+  if (verifyId != null) openVerify(verifyId);
+  // Backstop polling: every 2 s while the websocket is quiet or unavailable, every 10 s while it delivers.
+  (async () => {
+    for (let last = 0; my === gen;) {
+      await sleep(1000);
+      if (my !== gen) break;
+      renderChart();
+      const live = feedLive(), every = live ? 10_000 : 2000;
+      if (Date.now() - last < every) continue;
+      last = Date.now();
+      await tickLaunch(my).catch(console.error);
+      if (!live) refreshFlips(my);
+    }
+  })();
   (async () => { while (my === gen) { await sleep(8000); if (my !== gen) break; await refreshMine().catch(console.error); } })();
+  // New events without the websocket: read new signatures every 10 s.
+  (async () => { while (my === gen) { await sleep(10_000); if (my !== gen) break; if (!feedLive()) syncHistory(my); } })();
 }
 
-/** Poll the launch account (and SlotHashes when the open glob may have closed). */
+const feedLive = () => cur && Date.now() - cur.wsAt < 5000;
+
+/**
+ * Live updates over the RPC's websocket: the Launch account, the launch's logs (OrderPlaced, GlobSettled,
+ * Claimed) and slot ticks (for the coin flips). If the websocket never connects, the polling above carries on.
+ */
+function subscribe(my) {
+  const subs = [];
+  const seen = () => { if (my === gen) cur.wsAt = Date.now(); };
+  try {
+    subs.push(["acc", conn.onAccountChange(cur.key, (info, ctx) => {
+      if (my !== gen) return;
+      seen();
+      applyLaunch(info.data, BigInt(ctx.slot), my);
+      refreshFlips(my);
+    }, { commitment: "confirmed", encoding: "base64" })]);
+    subs.push(["logs", conn.onLogs(cur.key, l => {
+      if (my !== gen) return;
+      seen();
+      if (!l.err && cur.hist.ingest(C.parseEvents(l.logs), l.signature)) historyChanged();
+    }, "confirmed")]);
+    subs.push(["slot", conn.onSlotChange(() => { if (my !== gen) return; seen(); refreshFlips(my); })]);
+  } catch (e) { console.warn("websocket", e); }
+  const stop = () => {
+    for (const [k, id] of subs) {
+      const p = k === "acc" ? conn.removeAccountChangeListener(id) : k === "logs" ? conn.removeOnLogsListener(id) : conn.removeSlotChangeListener(id);
+      Promise.resolve(p).catch(() => {});
+    }
+    removeEventListener("hashchange", onLeave);
+  };
+  const onLeave = () => { if (my !== gen) stop(); };
+  addEventListener("hashchange", onLeave);
+}
+
+/** Poll the launch account. */
 async function tickLaunch(my) {
   const res = await conn.getAccountInfoAndContext(cur.key);
   if (my !== gen) return;
   if (!res.value) { $("lp-name").textContent = "NOT FOUND"; return; }
-  const L = C.parseLaunch(res.value.data);
+  applyLaunch(res.value.data, BigInt(res.context.slot), my);
+}
+
+function applyLaunch(data, slot, my) {
+  const L = C.parseLaunch(data);
   if (!L) { $("lp-name").textContent = "NOT A v0.3 LAUNCH"; return; }
+  if (cur.L && slot < cur.slot) return; // an older notification than what we have
   const prev = cur.L;
-  cur.L = L; cur.slot = BigInt(res.context.slot);
-  // A glob that settled since the last poll: its result sits in `pending` until recorded.
-  if (L.pendingLive) addGlob({ id: Number(L.pending.globId), num: L.pending.priceNum, den: L.pending.priceDen, n: L.pending.orderCount });
-  // Has the open glob's time run out? (it stays "open" on chain until the next order or record touches it)
-  cur.closedSlot = null;
-  if (L.openLive && L.status === 0 && cur.slot >= L.openSlot + BigInt(L.openMinSlots) - 1n) {
-    try {
-      // A slot's hash exists from the next slot on, so the sysvar's own slot is the right "now".
-      const sh = await conn.getAccountInfoAndContext(C.SLOT_HASHES);
-      cur.closedSlot = await C.closedAt(L, cur.key, C.parseSlotHashes(sh.value.data), BigInt(sh.context.slot));
-    } catch (e) { console.warn("slot hashes", e); }
-  }
-  if (my !== gen) return;
+  cur.L = L; cur.slot = slot; cur.slotAt = Date.now();
+  if (prev && prev.openGlobId !== L.openGlobId) { cur.flips = []; cur.closedSlot = null; }
   if (prev && (prev.openGlobId !== L.openGlobId || prev.pendingLive !== L.pendingLive || prev.openOrderCount !== L.openOrderCount)) refreshMine();
-  renderLaunch();
+  if (my === gen) renderLaunch();
 }
 
-function addGlob(g) {
-  if (cur.hist.globs.has(g.id)) return;
-  cur.hist.globs.set(g.id, { id: g.id, num: g.num.toString(), den: g.den.toString(), n: g.n });
-  saveHist(cur.keyStr, cur.hist);
-}
-
-/** Load past glob prices from GlobSettled events, newest first, gently (public RPC rate limits). */
-async function backfillHistory(my) {
+/**
+ * The coin flips of the open glob, from the SlotHashes sysvar (only its newest entries, via dataSlice).
+ * Throttled: at most one read per 600 ms. Also settles whether the glob's time has run out (cur.closedSlot).
+ */
+let flipBusy = false, flipAt = 0;
+async function refreshFlips(my) {
+  const L = cur?.L;
+  if (!L || !L.openLive || L.status !== 0 || flipBusy || Date.now() - flipAt < 600) return;
+  flipBusy = true; flipAt = Date.now();
   try {
-    const sigs = await conn.getSignaturesForAddress(cur.key, { limit: 200, ...(cur.hist.lastSig ? { until: cur.hist.lastSig } : {}) });
-    if (my !== gen || !sigs.length) return;
-    const newest = sigs[0].signature;
-    let fetched = 0;
-    for (const s of sigs) {
-      if (s.err) continue;
-      if (fetched++ >= 60) break;
-      const tx = await conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0 }).catch(() => null);
-      if (my !== gen) return;
-      for (const e of C.parseEvents(tx?.meta?.logMessages))
-        if (e.kind === "GlobSettled" && e.launch.equals(cur.key)) addGlob({ id: Number(e.globId), num: e.priceNum, den: e.priceDen, n: e.orderCount });
-      renderLaunch();
-      await sleep(300);
+    const { first, last } = M.closeWindow(L.openSlot, L.openMinSlots, L.openMaxSlots);
+    const est = cur.slot > first ? cur.slot - first : 0n;
+    const entries = Math.min(512, Number(est) + 12);
+    const sh = await conn.getAccountInfoAndContext(C.SLOT_HASHES, { commitment: "confirmed", dataSlice: { offset: 0, length: 8 + 40 * entries } });
+    if (my !== gen || cur.L.openGlobId !== L.openGlobId || !sh.value) return;
+    // A slot's hash exists from the next slot on, so the sysvar's own slot is the right "now".
+    const now = BigInt(sh.context.slot), map = M.parseSlotHashes(sh.value.data);
+    cur.hist.keepHashes(map, L.openSlot, now - 1n < last ? now - 1n : last);
+    const hashes = cur.hist.hashes;
+    const lk = cur.key.toBytes(), flips = [];
+    for (let c = first; c < now && c < last; c++) {
+      const h = hashes.get(c) || map.get(c);
+      if (!h) { flips.push({ slot: c, state: "wait" }); continue; }
+      if (h === "skipped") { flips.push({ slot: c, state: "skipped" }); continue; }
+      const k = L.openGlobId + ":" + c;
+      let x = cur.flipCache.get(k);
+      if (x === undefined) { x = await M.flipValue(h, lk, L.openGlobId); cur.flipCache.set(k, x); }
+      flips.push({ slot: c, state: x < L.openThreshold ? "closes" : "open", flip: x });
+      if (x < L.openThreshold) break; // the first closing slot ends the glob
     }
-    // Only mark as caught up if we read everything back to the previous mark.
-    if (fetched <= 60) { cur.hist.lastSig = newest; saveHist(cur.keyStr, cur.hist); }
-  } catch (e) { console.warn("history", e); }
+    const closed = await C.closedAt(L, cur.key, new Map([...hashes].filter(([, v]) => v !== "skipped").concat([...map])), now);
+    if (my !== gen) return;
+    cur.flips = flips;
+    if (closed != null && closed === last && !flips.some(f => f.state === "closes")) flips.push({ slot: last, state: "closes", forced: true, flip: 0n });
+    const changed = cur.closedSlot !== closed;
+    cur.closedSlot = closed;
+    if (changed) renderTrade();
+    renderMath();
+  } catch (e) { console.warn("slot hashes", e); }
+  finally { flipBusy = false; }
+}
+
+function syncHistory(my) {
+  cur.hist.sync(() => my === gen, () => { if (my === gen) historyChanged(); });
+}
+
+/** New events arrived: recheck every loaded glob and redraw what depends on history. */
+function historyChanged() {
+  const L = cur.L;
+  if (!L) return;
+  const { results } = verifyLaunch(L, cur.hist.list());
+  cur.verdicts = new Map(results.map(r => [r.id, r.ok]));
+  renderLaunch();
+  if (cur.verifyId != null) renderVerify();
 }
 
 /** My open orders on this launch, the Glob accounts they need, and my token balance. */
@@ -413,7 +504,7 @@ async function refreshMine() {
   const infos = ids.length ? await conn.getMultipleAccountsInfo(await Promise.all(ids.map(id => C.globPda(cur.key, id)))) : [];
   if (my !== gen) return;
   cur.globs = new Map();
-  ids.forEach((id, i) => { const g = infos[i] && C.parseGlob(infos[i].data); if (g) { cur.globs.set(id, g); addGlob({ id: Number(id), num: g.result.priceNum, den: g.result.priceDen, n: g.result.orderCount }); } });
+  ids.forEach((id, i) => { const g = infos[i] && C.parseGlob(infos[i].data); if (g) cur.globs.set(id, g); });
   renderOrders(); renderTrade();
 }
 
@@ -435,13 +526,13 @@ function renderLaunch() {
   const L = cur?.L;
   if (!L) return;
   const p = spot(L);
-  setText("t-price", fmtPrice(p));
-  setText("t-mcap", fmt(p * C.tokens(cur.supply ?? L.totalSupply), 1) + " SOL"); // live supply: burns lower it
-  setText("t-raised", fmt(C.sol(L.status ? target(L) : raised(L))) + " SOL");
+  setText("t-price", priceText(p)); setText("t-price-sol", usdUnder(p) ? plain(p) + " SOL" : "");
+  setText("t-mcap", amountText(p * C.tokens(cur.supply ?? L.totalSupply))); setText("t-mcap-sol", solUnder(p * C.tokens(cur.supply ?? L.totalSupply))); // live supply: burns lower it
+  setText("t-raised", amountText(C.sol(L.status ? target(L) : raised(L)))); setText("t-raised-sol", solUnder(C.sol(L.status ? target(L) : raised(L))));
   setText("t-globs", String(L.openGlobId + (L.openLive ? 1n : 0n)));
   const sold = Number(L.t0 - L.curveBase) / Number(L.baseVaultAmount);
   setText("t-sold", fmt(Math.max(0, Math.min(1, sold)) * 100, 1) + "%");
-  setText("grad-txt", L.status ? "GRADUATED" : `${fmt(C.sol(raised(L)))} / ${fmt(C.sol(target(L)))} SOL · ${fmt(progress(L) * 100, 1)}%`);
+  setText("grad-txt", L.status ? "GRADUATED" : `${fmt(C.sol(raised(L)))} / ${fmt(C.sol(target(L)))} SOL${usdUnder(C.sol(target(L))) ? ` (${amountText(C.sol(raised(L)))} / ${amountText(C.sol(target(L)))})` : ""} · ${fmt(progress(L) * 100, 1)}%`);
   $("grad-bar").style.width = Math.min(100, progress(L) * 100) + "%";
   const phase = $("lp-phase");
   phase.textContent = ["CURVE · LIVE", "GRADUATING", "GRADUATED · RAYDIUM"][L.status];
@@ -499,32 +590,177 @@ function renderLaunch() {
     msg.textContent = `waiting for the next order · it opens glob #${L.openGlobId + 1n}`;
   }
 
-  // glob strip and chart
-  const hs = [...cur.hist.globs.values()].sort((a, b) => a.id - b.id);
+  // glob strip (order counts; each links to its verify view) and the history bars
+  const hs = cur.hist.list().map(g => ({ id: Number(g.id), n: Number(g.n), num: g.pn, den: g.pd }));
   const mine = new Set([...cur.orders.map(o => Number(o.globId)), ...doneList().map(d => d.globId)]);
   const strip = hs.slice(-24), mx = Math.max(4, ...strip.map(h => h.n), L.openOrderCount);
-  $("globs").innerHTML = strip.map(h => `<div class="g ${mine.has(h.id) ? "mine" : ""}" title="glob #${h.id} · ${h.n} orders · ${fmtPrice(C.solPerToken(BigInt(h.num), BigInt(h.den)))} SOL"><i style="height:${h.n / mx * 70}px"></i><span>${h.id}</span></div>`).join("")
+  $("globs").innerHTML = strip.map(h => `<a class="g ${mine.has(h.id) ? "mine" : ""}" href="#/launch/${cur.keyStr}/glob/${h.id}" title="glob #${h.id} · ${h.n} orders · ${priceText(C.solPerToken(h.num, h.den))} · verify"><i style="height:${h.n / mx * 70}px"></i><span>${h.id}</span></a>`).join("")
     + (L.openLive && L.status === 0 ? `<div class="g ${cur.closedSlot != null ? "closed" : "open"} ${mine.has(Number(L.openGlobId)) ? "mine" : ""}"><i style="height:${Math.max(2, L.openOrderCount / mx * 70)}px"></i><span>${L.openGlobId}</span></div>` : "");
-  chart(hs, mine);
+  const histHtml = UI.historyHtml(cur.hist.list(), cur.hist.stats(), cur.keyStr, cur.verdicts, { ...cur.hist.progress, done: cur.hist.done });
+  if ($("hist").dataset.html !== histHtml) { $("hist").dataset.html = histHtml; $("hist").innerHTML = histHtml; }
+  renderChart();
   renderTrade();
+  renderMath();
 }
 
-function chart(hs, mine) {
-  const c = $("chart"), dpr = devicePixelRatio || 1;
-  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
-  const x = c.getContext("2d"); x.scale(dpr, dpr);
-  const W = c.clientWidth, H = c.clientHeight;
-  const pts = hs.slice(-80).map(h => ({ id: h.id, price: C.solPerToken(BigInt(h.num), BigInt(h.den)) }));
-  if (pts.length < 2) { x.fillStyle = "#a7bdb0"; x.font = "12px JetBrains Mono"; x.fillText(pts.length ? "one glob so far" : "no globs yet", 10, 20); return; }
-  const ps = pts.map(h => h.price), lo = Math.min(...ps) * 0.98, hi = Math.max(...ps) * 1.02;
-  const X = i => (i / (pts.length - 1)) * (W - 10) + 5, Y = v => H - 10 - ((v - lo) / (hi - lo || 1)) * (H - 20);
-  x.strokeStyle = "#1a2e23"; for (let g = 0; g < 5; g++) { x.beginPath(); x.moveTo(0, (g * H) / 4); x.lineTo(W, (g * H) / 4); x.stroke(); }
-  const grad = x.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, "rgba(57,255,136,0.22)"); grad.addColorStop(1, "rgba(57,255,136,0)");
-  const path = () => pts.forEach((h, i) => { if (i) x.lineTo(X(i), Y(pts[i - 1].price)); else x.moveTo(X(i), Y(h.price)); x.lineTo(X(i), Y(h.price)); });
-  x.beginPath(); path(); x.lineTo(W - 5, H); x.lineTo(5, H); x.fillStyle = grad; x.fill();
-  x.beginPath(); path(); x.strokeStyle = "#39ff88"; x.lineWidth = 2; x.stroke();
-  x.fillStyle = "#a7bdb0"; x.font = "10px JetBrains Mono"; x.fillText(hi.toExponential(2), 6, 12); x.fillText(lo.toExponential(2), 6, H - 2);
-  pts.forEach((h, i) => { if (mine.has(h.id)) { x.fillStyle = "#ffc247"; x.beginPath(); x.arc(X(i), Y(h.price), 4, 0, 7); x.fill(); } });
+// ───────────── the price chart ─────────────
+
+let chartMcap = false; // the chart shows the price of one token, or the whole supply at that price
+const chartText = (p, sig) => chartMcap ? amountText(p * C.tokens(cur.supply ?? cur.L.totalSupply)) : priceText(p, sig);
+let chartRange = "ALL", chartNow = null, chartX = null;
+
+function renderChart() {
+  const L = cur?.L, box = $("chart");
+  if (!L || !box.clientWidth) return;
+  // The live slot pins the clock to now; older slots use block times kept with the history.
+  const clock = slotClock([...cur.hist.times].filter(([s]) => s < Number(cur.slot)).concat([[Number(cur.slot), cur.slotAt]]));
+  const s = priceSeries(L, cur.hist.list(), clock, Date.now());
+  chartNow = chartSvg(s, chartRange, box.clientWidth, box.clientHeight, p => chartText(p, 4));
+  box.innerHTML = chartNow.svg;
+  const c = chartNow.change * 100, ch = $("ch-change");
+  setText("ch-price", chartText(s.current));
+  setText("ch-sol", chartMcap ? solUnder(s.current * C.tokens(cur.supply ?? L.totalSupply)) : usdUnder(s.current) ? plain(s.current) + " SOL" : "");
+  ch.textContent = `${c > 0 ? "+" : ""}${fmt(c, Math.abs(c) < 10 ? 2 : 1)}%`;
+  ch.className = c > 0 ? "ok" : c < 0 ? "bad" : "dim";
+  setText("ch-note", s.next != null ? `Dashed: ${chartText(s.next)} if this glob closed now.`
+    : L.status === 2 ? "This is the price before it graduated. It trades on Raydium now."
+    : !cur.hist.done ? "Loading older prices…" : "The price moves each time a glob closes.");
+  drawCross();
+}
+
+function drawCross() {
+  const h = chartX == null ? null : chartNow?.at(chartX), tip = $("ch-tip"), line = $("ch-line"), dot = $("ch-dot");
+  for (const el of [tip, line, dot]) el.classList.toggle("hidden", !h);
+  if (!h) return;
+  line.style.cssText = `left:${h.x}px;top:${h.top}px;height:${h.bottom - h.top}px`;
+  dot.style.cssText = `left:${h.x}px;top:${h.y}px`;
+  tip.innerHTML = `<b>${chartText(h.p)}</b><span>${esc(new Date(h.t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }))}</span>`
+    + `<span>${h.id == null ? "launch price" : `after glob #${h.id} · orders paid ${priceText(h.paid)} per token`}</span>`;
+  const flip = h.x > $("chart").clientWidth / 2;
+  tip.style.cssText = flip ? `right:${$("chart").clientWidth - h.x + 12}px` : `left:${h.x + 12}px`;
+}
+
+function bootChart() {
+  $("ch-ranges").innerHTML = Object.keys(RANGES).map(r => `<button type="button" data-r="${r}" aria-pressed="${r === chartRange}">${r}</button>`).join("");
+  $("ch-ranges").onclick = e => {
+    const r = e.target.dataset.r;
+    if (!r) return;
+    chartRange = r;
+    for (const b of $("ch-ranges").children) b.setAttribute("aria-pressed", String(b.dataset.r === r));
+    renderChart();
+  };
+  $("ch-unit").onclick = e => {
+    if (!e.target.dataset.u) return;
+    chartMcap = e.target.dataset.u === "mcap";
+    for (const b of $("ch-unit").children) b.setAttribute("aria-pressed", String(b === e.target));
+    renderChart();
+  };
+  const box = $("ch-box");
+  box.onpointermove = e => { chartX = e.clientX - box.getBoundingClientRect().left; drawCross(); };
+  box.onpointerleave = () => { chartX = null; drawCross(); };
+  box.onkeydown = e => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    chartX = Math.max(0, Math.min(box.clientWidth, (chartX ?? box.clientWidth) + (e.key === "ArrowLeft" ? -12 : 12)));
+    drawCross();
+  };
+  box.onblur = () => { chartX = null; drawCross(); };
+  addEventListener("resize", renderChart);
+}
+bootChart();
+
+/** Replace a panel's markup, keeping the folds the reader opened (<details data-k>) open. */
+function setHtml(el, html) {
+  const open = [...el.querySelectorAll("details[data-k][open]")].map(d => d.dataset.k);
+  el.dataset.html = html; el.innerHTML = html;
+  for (const d of el.querySelectorAll("details[data-k]")) d.open = open.includes(d.dataset.k);
+}
+
+/** A1 + A2: the open glob's live math and its coin flips. Only touches the DOM when the markup changed. */
+function renderMath() {
+  const L = cur?.L;
+  if (!L) return;
+  const orders = L.openLive ? cur.hist.ordersOf(L.openGlobId) : [];
+  const st = { L, slot: cur.slot, closedSlot: cur.closedSlot, orders, feed: feedLive() ? "ws" : "poll", you: cur.you, flips: cur.flips };
+  for (const [id, html] of [["m-live", UI.liveHtml(st)], ["m-flips", UI.flipsHtml(st)]]) {
+    if ($(id).dataset.html !== html) { setHtml($(id), html); }
+  }
+}
+
+// ───────────── A3: verify a past glob ─────────────
+
+async function openVerify(id) {
+  cur.verifyId = BigInt(id); cur.verifyClose = null; cur.verifyCloseN = -1; cur.globAccount = null;
+  $("verify").classList.remove("hidden");
+  renderVerify();
+  $("verify").scrollIntoView({ behavior: "smooth", block: "start" });
+  const my = gen, vid = cur.verifyId;
+  // A Glob account still open (not every order claimed) carries more fields to check.
+  try {
+    const a = await conn.getAccountInfo(await C.globPda(cur.key, vid));
+    if (my === gen && cur.verifyId === vid) { cur.globAccount = a ? C.parseGlob(a.data) : null; renderVerify(); }
+  } catch {}
+  // Slot hashes still in the sysvar (last 512 slots) join the ones this browser saved.
+  try {
+    const sh = await conn.getAccountInfoAndContext(C.SLOT_HASHES);
+    if (my === gen && sh.value) {
+      const map = M.parseSlotHashes(sh.value.data), g = cur.hist.globs.get(vid);
+      if (g) { cur.hist.keepHashes(map, g.openSlot, g.closeSlot); renderVerify(); }
+    }
+  } catch {}
+}
+
+function closeVerify() {
+  cur.verifyId = null;
+  $("verify").classList.add("hidden");
+  $("verify").innerHTML = ""; $("verify").dataset.html = "";
+}
+
+let verifyBusy = false;
+async function renderVerify() {
+  if (!cur?.L || cur.verifyId == null) return;
+  const L = cur.L, id = cur.verifyId, g = cur.hist.globs.get(id) || null;
+  const params = { graduationQuote: L.graduationQuote, bandBps: L.bandBps };
+  const v = { id, g, params, ownerFilter: cur.verifyOwner, fills: [], orders: { complete: false, loaded: 0 } };
+  if (!g) {
+    v.historyNote = L.openLive && L.openGlobId === id ? "This glob is still open: it can be verified once it settles."
+      : cur.hist.done ? "No GlobSettled event for this glob in the launch's logs (an empty opening glob has none)." : "Still reading this launch's history from the logs…";
+  } else {
+    const before = curvesBefore(L, cur.hist.list()).get(id);
+    v.missing = !before;
+    if (before) { v.from = before.from; v.clearing = verifyClearing(g, before.curve, params, cur.globAccount?.result || null); }
+    const newest = cur.hist.list().at(-1);
+    v.isLast = newest && newest.id === id;
+    v.curveNow = { ok: g.cq === L.curveQuote && g.cb === L.curveBase };
+    v.rule = closeRule(g, L, cfg);
+    // Recheck the close whenever more slot hashes are known than the last check used.
+    const nh = cur.hist.hashes.size;
+    if ((!cur.verifyClose || cur.verifyCloseN !== nh) && !verifyBusy) {
+      verifyBusy = true;
+      verifyClose(g, v.rule, cur.key.toBytes(), new Map(cur.hist.hashes)).then(r => {
+        verifyBusy = false;
+        if (cur?.verifyId === id) { cur.verifyClose = r; cur.verifyCloseN = nh; renderVerify(); }
+      }, e => { verifyBusy = false; console.warn(e); });
+    }
+    v.close = cur.verifyClose;
+    const os = cur.hist.ordersOf(id);
+    v.orders = verifyOrders(g, os);
+    v.fills = os.map(o => {
+      let r;
+      try { r = verifyFill(g, o, L.feeBps, cur.hist.claimOf(o)); } catch (e) { r = { expect: { tokens: 0n, quote: 0n, baseRefund: 0n }, claimed: null, ok: false, error: e.message }; }
+      return { o, r, mine: !!me && o.owner === me.toBase58() };
+    }).sort((a, b) => (b.mine - a.mine));
+  }
+  const html = UI.verifyHtml(v, cur.keyStr);
+  const el = $("verify");
+  if (el.dataset.html === html) return;
+  const focused = document.activeElement?.id === "vf-owner", caret = focused ? document.activeElement.selectionStart : 0;
+  setHtml(el, html);
+  const inp = $("vf-owner");
+  if (inp) {
+    inp.oninput = () => { cur.verifyOwner = inp.value.trim(); renderVerify(); };
+    if (focused) { inp.focus(); inp.setSelectionRange(caret, caret); }
+  }
 }
 
 // ───────────── my orders and claims ─────────────
@@ -556,9 +792,9 @@ function renderOrders() {
       : fmt(C.sol(s.fill.quoteNet), 4) + " SOL" + (s.fill.baseRefund > 0n ? ` + ${fmtTok(s.fill.baseRefund)} back` : "")) : "—";
     const status = s.st === "open" ? '<span class="tag live">IN GLOB</span>'
       : `<button class="sm" data-claim="${o.nonce}">${s.st === "ready" ? "CLAIM" : "SETTLE + CLAIM"}</button>`;
-    return `<tr><td>#${o.globId}</td><td class="side-${o.side === "buy" ? "b" : "s"}">${o.side.toUpperCase()}</td><td>${amt}</td><td>${s.price ? fmtPrice(s.price) : "—"}</td><td>${got}</td><td>${status}</td></tr>`;
+    return `<tr><td>#${o.globId}</td><td class="side-${o.side === "buy" ? "b" : "s"}">${o.side.toUpperCase()}</td><td>${amt}</td><td>${s.price ? priceText(s.price) : "—"}</td><td>${got}</td><td>${status}</td></tr>`;
   });
-  const done = doneList().slice(0, 20).map(d => `<tr><td>#${d.globId}</td><td class="side-${d.side === "buy" ? "b" : "s"}">${d.side.toUpperCase()}</td><td>${d.side === "buy" ? fmt(C.sol(BigInt(d.amount)), 3) + " SOL" : fmtTok(BigInt(d.amount)) + " " + sym}</td><td>${d.price ? fmtPrice(d.price) : "—"}</td><td>${d.side === "buy" ? fmtTok(BigInt(d.tokens)) + " " + sym : fmt(C.sol(BigInt(d.quote)), 4) + " SOL"}</td><td><a class="tag" href="${explorer("tx", d.sig)}" target="_blank" rel="noopener">DELIVERED</a></td></tr>`);
+  const done = doneList().slice(0, 20).map(d => `<tr><td>#${d.globId}</td><td class="side-${d.side === "buy" ? "b" : "s"}">${d.side.toUpperCase()}</td><td>${d.side === "buy" ? fmt(C.sol(BigInt(d.amount)), 3) + " SOL" : fmtTok(BigInt(d.amount)) + " " + sym}</td><td>${d.price ? priceText(d.price) : "—"}</td><td>${d.side === "buy" ? fmtTok(BigInt(d.tokens)) + " " + sym : fmt(C.sol(BigInt(d.quote)), 4) + " SOL"}</td><td><a class="tag" href="${explorer("tx", d.sig)}" target="_blank" rel="noopener">DELIVERED</a></td></tr>`);
   tb.innerHTML = rows.concat(done).join("") || `<tr><td colspan="6" class="dim">no orders yet</td></tr>`;
   tb.querySelectorAll("[data-claim]").forEach(b => b.onclick = () => act(b, () => claim(cur.orders.filter(o => String(o.nonce) === b.dataset.claim))));
   const claimable = cur.orders.filter(o => orderState(o).st !== "open");
@@ -605,7 +841,6 @@ async function recordDone(sig, batch) {
     const g = cur.globs.get(o.globId)?.result || (cur.L.pending.globId === o.globId ? cur.L.pending : null);
     list.unshift({ globId: Number(o.globId), side: o.side, amount: o.amount.toString(), tokens: (e?.tokens ?? 0n).toString(), quote: (e?.quote ?? 0n).toString(),
       price: g ? C.solPerToken(g.priceNum, g.priceDen) : null, sig });
-    if (g) addGlob({ id: Number(o.globId), num: g.priceNum, den: g.priceDen, n: g.orderCount });
   }
   localStorage.setItem(doneKey(), JSON.stringify(list.slice(0, 100)));
 }
@@ -697,21 +932,27 @@ function quote() {
 function renderTrade() {
   if (!cur?.L) return;
   const sym = "$" + (cur.meta?.symbol || "");
-  $("bal").textContent = me ? (cur.side === "buy" ? `wallet: ${fmt(C.sol(solBal), 3)} SOL` : `wallet: ${fmtTok(cur.tokenBal)} ${sym}`) : "";
+  const typed = cur.side === "buy" ? usdUnder(typedSol()) : "";
+  $("bal").textContent = [typed && `you pay ≈ ${typed}`, me && `wallet: ` + (cur.side === "buy" ? `${fmt(C.sol(solBal), 3)} SOL${approx(C.sol(solBal))}` : `${fmtTok(cur.tokenBal)} ${sym}`)].filter(Boolean).join(" · ");
   const q = quote();
   setText("q-fee", (cur.L.feeBps / 100).toFixed(2) + "%" + (q.fee ? ` · ${fmtUnits(q.fee, 9)} SOL` : ""));
   if (!q.c) {
     ["q-price", "q-out", "q-limit"].forEach(id => setText(id, "–"));
   } else {
     const p = C.solPerToken(q.c.priceNum, q.c.priceDen);
-    setText("q-price", fmtPrice(p) + " SOL");
-    setText("q-out", q.sell ? fmt(C.sol(q.out.quoteNet), 4) + " SOL" : fmtTok(q.out.tokens) + " " + sym);
+    setText("q-price", priceText(p));
+    setText("q-out", q.sell ? fmt(C.sol(q.out.quoteNet), 4) + " SOL" + approx(C.sol(q.out.quoteNet)) : fmtTok(q.out.tokens) + " " + sym);
     const lim = C.limitFor(q.c.priceNum, q.c.priceDen, q.sell, q.slip);
-    setText("q-limit", fmtPrice(C.solPerToken(lim.quote, lim.base)) + " SOL");
+    setText("q-limit", priceText(C.solPerToken(lim.quote, lim.base)));
     if (q.c.cap === 3 && !q.error) q.error = "this order reaches graduation · all buys past graduation are refunded";
   }
+  // The same preview for the live math panel.
+  cur.you = q.c ? (q.sell
+    ? `<b>${UI.solStr(q.out.quoteNet)} SOL</b> for ${UI.tokStr(q.amount)} tokens at ${UI.priceUsd(q.c.priceNum, q.c.priceDen)} per token (after the ${(cur.L.feeBps / 100).toFixed(2)}% fee)`
+    : `<b>${UI.tokStr(q.out.tokens)} tokens</b> for ${UI.solStr(q.amount)} SOL at ${UI.priceUsd(q.c.priceNum, q.c.priceDen)} per token` + (q.out.quoteRefund > 0n ? ` · ${UI.solStr(q.out.quoteRefund + q.out.feeRefund)} SOL refunded (cap)` : "")) : "";
   setText("q-err", q.error || "");
   $("place").disabled = cur.L.status !== 0;
+  renderMath();
 }
 
 async function placeOrder() {
@@ -775,21 +1016,31 @@ function wireImageDrop() {
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); take(e.dataTransfer.files[0]); };
 }
 
+/** What the create form's target (SOL) and multiple lead to, or why they aren't allowed. */
+function launchPlan() {
+  const target = parseFloat($("c-target").value), mult = parseFloat($("c-mult").value);
+  if (!(target >= MIN_TARGET_SOL)) return { target, error: `the graduation target must be at least ${MIN_TARGET_SOL} SOL` };
+  if (!(mult >= cfg.minMultipleBps / 1e4 && mult <= cfg.maxMultipleBps / 1e4)) return { target, error: `curve multiple must be ${cfg.minMultipleBps / 1e4}–${cfg.maxMultipleBps / 1e4}` };
+  const caps = launchCaps(target, mult);
+  return { target, raise: target * 1.05, ...caps, error: caps.start >= MIN_START_CAP_SOL ? ""
+    : `starts too cheap: the minimum starting market cap is ${MIN_START_CAP_SOL} SOL${approx(MIN_START_CAP_SOL)}. At ${mult}×, set the target to ${Math.ceil(targetFor(MIN_START_CAP_SOL, mult))} SOL or more` };
+}
+
 function renderCreateHints() {
   if (!cfg) return;
-  // Graduation target: bigger raise = deeper Raydium pool = calmer price after graduation. The hint shows what a
-  // 1 SOL buy does to the pool's price, and what doubling it costs (constant product: price ∝ (L + x)², so
-  // a buy of x moves it by (1 + x/L)² − 1 and doubling takes L·(√2 − 1)). L = raise minus ~0.18 SOL pool costs.
-  const g = parseFloat($("c-target").value);
-  const okG = g >= MIN_TARGET_SOL;
-  setText("c-target-val", okG ? String(+g.toFixed(2)) : "?");
-  setText("c-target-vibe", !okG ? "" : g < 10 ? "WILD" : g < 30 ? "LIVELY" : g < 85 ? "STEADY" : "DEEP");
-  $("c-target-vibe").className = okG && g < 10 ? "red" : "";
-  const L = g - 0.18;
-  setText("c-target-hint", okG
-    ? `buyers raise ${fmt(g * 1.05, 2)} SOL · the pool gets the full ${+g.toFixed(2)} · 5% to Globber · after graduation, a 1 SOL buy moves the price ~${fmt(((1 + 1 / L) ** 2 - 1) * 100, 0)}% · doubling it takes ~${fmt(L * (Math.SQRT2 - 1), 1)} SOL · less SOL = sharper spikes both ways`
-    : `minimum ${MIN_TARGET_SOL} SOL: below that, a few tenths of a SOL can double or crash the price after graduation`);
-  $("c-target-hint").classList.toggle("red", !okG);
+  // Everything is set in SOL; dollars are shown beside it. The hint says what a 1 SOL buy does to the pool after
+  // graduation: price ∝ (L + x)², with L = target minus ~0.18 SOL of pool costs.
+  const plan = launchPlan();
+  setText("c-target-val", plan.target > 0 ? +plan.target.toFixed(2) + " SOL" + approx(plan.target) : "?");
+  setText("c-target-hint", plan.raise ? `buyers put in ${fmt(plan.raise, 1)} SOL${approx(plan.raise)} in total · 5% goes to Globber, the rest into the Raydium pool · after graduation, a 1 SOL buy moves the price ~${+(((1 + 1 / (plan.target - 0.18)) ** 2 - 1) * 100).toFixed(1)}%` : "");
+  for (const [id, v] of [["c-cap-start", plan.start], ["c-cap-grad", plan.grad]]) {
+    setText(id, v ? amountText(v) : "–");
+    setText(id + "-sol", v ? solUnder(v) : "");
+  }
+  setText("c-cap-hint", plan.error || "market cap: what all the coins are worth together"
+    + (parseFloat($("c-alloc").value) > 0 ? " · not counting your allocation" : ""));
+  $("c-cap-hint").classList.toggle("red", !!plan.error);
+  $("c-cap-start").classList.toggle("red", !!plan.error);
 
   // Curve multiple: slider + box over the config's range. Explained as the % rise from the first buy to graduation,
   // and how much of the coin the first 10% of the raise buys: 0.1·√M / (1 + 0.1·(√M − 1)) (from Q0 = G / (√M − 1)).
@@ -830,14 +1081,16 @@ async function createLaunch() {
   if (!name || !symbol) return (e.textContent = "name and ticker required");
   if (bytes(name) > 32 || bytes(symbol) > 10) return (e.textContent = "name max 32 bytes, ticker max 10");
   if (!picked.img) return (e.textContent = "add an image or gif");
-  const tgt = parseUnits($("c-target").value, 9);
   const mult = Math.round(parseFloat($("c-mult").value) * 1e4), band = Math.round(parseFloat($("c-band").value || "0") * 100);
   const alloc = Math.round(parseFloat($("c-alloc").value || "0") * 100);
   const cliff = parseFloat($("c-cliff").value || "0"), vest = +$("c-vest").value;
-  if (tgt == null || tgt < BigInt(MIN_TARGET_SOL) * 1_000_000_000n) return (e.textContent = `graduation target must be at least ${MIN_TARGET_SOL} SOL`);
   if (!(mult >= cfg.minMultipleBps && mult <= cfg.maxMultipleBps)) return (e.textContent = `curve multiple must be ${cfg.minMultipleBps / 1e4}–${cfg.maxMultipleBps / 1e4}`);
   if (!(band === 0 || (band >= cfg.minBandBps && band <= cfg.maxBandBps))) return (e.textContent = `band must be 0 or ${cfg.minBandBps / 100}–${cfg.maxBandBps / 100}%`);
   if (!(alloc >= 0 && alloc <= cfg.maxCreatorAllocBps)) return (e.textContent = `creator allocation must be 0–${cfg.maxCreatorAllocBps / 100}%`);
+  const plan = launchPlan();
+  if (plan.error) return (e.textContent = plan.error);
+  const tgt = parseUnits($("c-target").value, 9);
+  if (tgt == null) return (e.textContent = "the graduation target must be a number");
   const sup = supplyTokens();
   if (!sup) return (e.textContent = "supply must be a whole number from 1 to 1,000,000,000,000");
   const supply = sup * 1_000_000n; // base units (6 decimals)
@@ -881,18 +1134,26 @@ async function createLaunch() {
 // ───────────── routing ─────────────
 
 function show(v) {
-  ["home", "launch", "create", "how"].forEach(k => $("v-" + k).classList.toggle("hidden", k !== (v === "fix" ? "how" : v)));
+  ["home", "launch", "create", "how", "verify"].forEach(k => $("v-" + k).classList.toggle("hidden", k !== (v === "fix" ? "how" : v)));
   const nav = v === "launch" ? "home" : v === "fix" ? "how" : v;
   document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === nav));
 }
 
 async function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const lm = h.match(/^launch\/([1-9A-HJ-NP-Za-km-z]{32,44})(?:\/glob\/(\d{1,19}))?$/);
+  // Same launch, only the verify view changed: keep the page (and its subscriptions) running.
+  if (ready && lm && cur?.L && cur.keyStr === lm[1]) {
+    if (lm[2] != null) openVerify(BigInt(lm[2])); else closeVerify();
+    return;
+  }
   gen++;
-  const my = gen, h = location.hash.replace(/^#\/?/, "");
   scrollTo(0, 0);
   if (!ready) return;
-  if (h.startsWith("launch/")) return openLaunch(h.slice(7));
+  if (lm) return openLaunch(lm[1], lm[2] != null ? BigInt(lm[2]) : null);
+  if (h.startsWith("launch/")) return go("home");
   cur = null;
+  if (h === "verify") { show("verify"); return; }
   if (h === "create") { show("create"); renderCreateHints(); return; }
   if (h === "how") return show("how");
   if (h === "how/fix") { show("fix"); scrollTo(0, $("how-fix").getBoundingClientRect().top + scrollY - 70); return; }
@@ -902,6 +1163,19 @@ async function route() {
   renderGrid();
 }
 const go = v => { location.hash = v === "home" ? "#/" : "#/" + v; };
+
+/** The "Verify a glob" page: a launch address or its mint, and a glob id. */
+async function goVerify() {
+  const e = $("vg-err"), raw = $("vg-launch").value.trim(), id = $("vg-id").value.trim();
+  e.textContent = "";
+  let key;
+  try { key = new PublicKey(raw); } catch { return (e.textContent = "that isn't a Solana address"); }
+  if (!/^\d{1,19}$/.test(id)) return (e.textContent = "glob id: a whole number");
+  const k = key.toBase58();
+  const byMint = [...launches.values()].find(x => x.L.mint.toBase58() === k);
+  const launch = launches.has(k) ? k : byMint ? byMint.key.toBase58() : (await C.launchPda(key)).toBase58();
+  location.hash = `#/launch/${launch}/glob/${id}`;
+}
 
 // ───────────── boot ─────────────
 
@@ -915,9 +1189,9 @@ async function boot() {
   $("launch-it").onclick = e => act(e.target, createLaunch);
   $("c-alloc").oninput = renderCreateHints;
   $("c-vest").oninput = renderCreateHints;
-  // Graduation target: slider 7–200 SOL; the box takes any amount (above 200 too) and moves the slider.
+  // Graduation target: slider 50–400 SOL; the box takes any amount and moves the slider.
   $("c-target-slider").oninput = () => { $("c-target").value = $("c-target-slider").value; renderCreateHints(); };
-  $("c-target").oninput = () => { const v = parseFloat($("c-target").value); if (v > 0) $("c-target-slider").value = Math.min(200, v); renderCreateHints(); };
+  $("c-target").oninput = () => { const v = parseFloat($("c-target").value); if (v > 0) $("c-target-slider").value = Math.min(400, v); renderCreateHints(); };
   // Curve multiple: the slider writes the box; the box (any value in range, the one that's used) moves the slider.
   $("c-mult-slider").oninput = () => { $("c-mult").value = $("c-mult-slider").value; renderCreateHints(); };
   $("c-mult").oninput = () => { const v = parseFloat($("c-mult").value); if (v > 0) $("c-mult-slider").value = v; renderCreateHints(); };
@@ -957,6 +1231,8 @@ async function boot() {
     if (u.trim()) localStorage.setItem("globber:rpc", u.trim()); else localStorage.removeItem("globber:rpc");
     location.reload();
   };
+  $("vg-go").onclick = goVerify;
+  $("vg-id").onkeydown = e => { if (e.key === "Enter") goVerify(); };
   addEventListener("hashchange", route);
   addEventListener("resize", () => cur && renderLaunch());
   wireImageDrop();
@@ -983,6 +1259,7 @@ async function boot() {
   if (w) connectTo(w, true);
   route();
   pollMarket();
+  pollRate();
 }
 
 boot();

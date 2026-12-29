@@ -6,6 +6,8 @@
 use globber_math::u256::{cmp_products, mul_div};
 use globber_math::*;
 use std::cmp::Ordering;
+use std::fmt::Write as _;
+use std::io::Write as _;
 
 const SOL: u64 = 1_000_000_000;
 const BPS: u128 = 10_000;
@@ -36,6 +38,85 @@ impl Rng {
             v.swap(i, j);
         }
     }
+}
+
+/// Parity vectors for the UI's JavaScript port of this crate (ui/src/math.js, checked by ui/test/math.test.mjs).
+/// Off unless the GLOBBER_VECTORS environment variable names a directory; then every property test also writes
+/// each clearing it checks, with the fills of its orders, to `<dir>/<test>.jsonl`. Recording never changes a test.
+struct Vectors(Option<std::io::BufWriter<std::fs::File>>);
+
+impl Vectors {
+    fn new(test: &str) -> Self {
+        let Some(dir) = std::env::var_os("GLOBBER_VECTORS") else { return Self(None) };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(Some(std::io::BufWriter::new(std::fs::File::create(dir.join(format!("{test}.jsonl"))).unwrap())))
+    }
+
+    /// One clearing (or its error) and the fills of the given orders: buys as (amount, fee paid), sells as amounts.
+    fn clear(&mut self, curve: Curve, p: ClearParams, b: u64, s: u64, fee_bps: u16, buys: &[(u64, u64)], sells: &[u64]) {
+        let Some(w) = self.0.as_mut() else { return };
+        let mut j = format!(
+            r#"{{"k":"clear","q":"{}","t":"{}","grad":"{}","band":{},"b":"{b}","s":"{s}","fee_bps":{fee_bps}"#,
+            curve.quote, curve.base, p.graduation_quote, p.band_bps
+        );
+        match clear(curve, p, b, s) {
+            Err(e) => write!(j, r#","err":"{e:?}"}}"#).unwrap(),
+            Ok(c) => {
+                write!(
+                    j,
+                    r#","out":{{"buy_eff":"{}","sell_eff":"{}","pn":"{}","pd":"{}","tb":"{}","qs":"{}","q_after":"{}","t_after":"{}","cap":"{:?}"}}"#,
+                    c.buy_eff, c.sell_eff, c.price_num, c.price_den, c.tokens_to_buyers, c.quote_to_sellers,
+                    c.curve_after.quote, c.curve_after.base, c.cap
+                )
+                .unwrap();
+                let fee_total: u64 = buys.iter().map(|x| x.1).sum();
+                write!(j, r#","fee_total":"{fee_total}","earned":"{}","buys":["#, buy_fees_earned(&c, fee_total)).unwrap();
+                for (i, &(a, f)) in buys.iter().enumerate() {
+                    let sep = if i == 0 { "" } else { "," };
+                    match buyer_fill(&c, a, f) {
+                        Ok(x) => write!(j, r#"{sep}["{a}","{f}","{}","{}","{}"]"#, x.tokens, x.quote_refund, x.fee_refund),
+                        Err(e) => write!(j, r#"{sep}["{a}","{f}","{e:?}"]"#),
+                    }
+                    .unwrap();
+                }
+                j.push_str(r#"],"sells":["#);
+                for (i, &a) in sells.iter().enumerate() {
+                    let sep = if i == 0 { "" } else { "," };
+                    match seller_fill(&c, a, fee_bps) {
+                        Ok(x) => write!(j, r#"{sep}["{a}","{}","{}","{}","{}"]"#, x.gross, x.fee, x.quote_net, x.base_refund),
+                        Err(e) => write!(j, r#"{sep}["{a}","{e:?}"]"#),
+                    }
+                    .unwrap();
+                }
+                j.push_str("]}");
+            }
+        }
+        writeln!(w, "{j}").unwrap();
+    }
+
+    /// One limit check and its answer.
+    #[allow(clippy::too_many_arguments)]
+    fn limit(&mut self, curve: Curve, p: ClearParams, gb: u64, gs: u64, side: Side, amount: u64, limit: LimitPrice) {
+        let Some(w) = self.0.as_mut() else { return };
+        let ok = match limit_ok(curve, p, gb, gs, side, amount, limit) {
+            Ok(v) => v.to_string(),
+            Err(e) => format!(r#""{e:?}""#),
+        };
+        writeln!(
+            w,
+            r#"{{"k":"limit","q":"{}","t":"{}","grad":"{}","band":{},"gb":"{gb}","gs":"{gs}","sell":{},"amount":"{amount}","lq":"{}","lb":"{}","ok":{ok}}}"#,
+            curve.quote, curve.base, p.graduation_quote, p.band_bps, side == Side::Sell, limit.quote, limit.base
+        )
+        .unwrap();
+    }
+}
+
+/// Split orders into the recorder's buy and sell lists.
+fn split(orders: &[Order]) -> (Vec<(u64, u64)>, Vec<u64>) {
+    let buys = orders.iter().filter(|o| o.side == Side::Buy).map(|o| (o.amount, o.fee)).collect();
+    let sells = orders.iter().filter(|o| o.side == Side::Sell).map(|o| o.amount).collect();
+    (buys, sells)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +193,7 @@ fn random_params(r: &mut Rng, curve: Curve) -> ClearParams {
 #[test]
 fn order_independence() {
     let mut r = Rng(1);
+    let mut v = Vectors::new("order_independence");
     for _ in 0..20_000 {
         let curve = random_curve(&mut r);
         let params = random_params(&mut r, curve);
@@ -120,6 +202,8 @@ fn order_independence() {
         let (b, s, _) = totals(&orders);
         let c1 = clear(curve, params, b, s).unwrap();
         let f1 = fills(&c1, &orders, fee_bps);
+        let (vb, vs) = split(&orders);
+        v.clear(curve, params, b, s, fee_bps, &vb, &vs);
 
         let mut idx: Vec<usize> = (0..orders.len()).collect();
         r.shuffle(&mut idx);
@@ -145,6 +229,7 @@ fn order_independence() {
 #[test]
 fn conservation_and_rounding() {
     let mut r = Rng(2);
+    let mut v = Vectors::new("conservation_and_rounding");
     for _ in 0..20_000 {
         let curve = random_curve(&mut r);
         let params = random_params(&mut r, curve);
@@ -153,6 +238,8 @@ fn conservation_and_rounding() {
         let (b, s, fee_total) = totals(&orders);
         let c = clear(curve, params, b, s).unwrap();
         let fs = fills(&c, &orders, fee_bps);
+        let (vb, vs) = split(&orders);
+        v.clear(curve, params, b, s, fee_bps, &vb, &vs);
 
         // Lemma 1: k never decreases.
         let k0 = curve.quote as u128 * curve.base as u128;
@@ -210,6 +297,7 @@ fn conservation_and_rounding() {
 #[test]
 fn price_properties_uncapped() {
     let mut r = Rng(3);
+    let mut v = Vectors::new("price_properties_uncapped");
     let p = ClearParams { graduation_quote: u64::MAX, band_bps: 0 };
     for _ in 0..20_000 {
         let curve = random_curve(&mut r);
@@ -217,6 +305,7 @@ fn price_properties_uncapped() {
         let b = if r.next() % 4 == 0 { 0 } else { r.amount(curve.quote) };
         let s = if b != 0 && r.next() % 4 == 0 { 0 } else { r.amount(curve.base / 2) };
         let c = clear(curve, p, b, s).unwrap();
+        v.clear(curve, p, b, s, 0, &[(b, 0)][..(b > 0) as usize], &[s][..(s > 0) as usize]);
         assert_eq!(c.cap, Cap::None);
         let (pn, pd) = (c.price_num, c.price_den);
         // P2: single side == standard constant product.
@@ -244,6 +333,7 @@ fn price_properties_uncapped() {
 #[test]
 fn band_bounds_and_tightness() {
     let mut r = Rng(4);
+    let mut v = Vectors::new("band_bounds_and_tightness");
     let mut capped = [0u32; 2];
     for _ in 0..60_000 {
         let curve = random_curve(&mut r);
@@ -252,6 +342,7 @@ fn band_bounds_and_tightness() {
         let b = if r.next() % 3 == 0 { 0 } else { r.amount(curve.quote.saturating_mul(3).min(1 << 60)) };
         let s = r.amount(curve.base.saturating_mul(2).min(1 << 62));
         let c = clear(curve, p, b, s).unwrap();
+        v.clear(curve, p, b, s, 30, &[(b, buy_fee(b, 30))][..(b > 0) as usize], &[s]);
         let (q, t, up) = (curve.quote as u128, curve.base as u128, BPS + band as u128);
         // p* <= hi  <=>  Pn * BPS * T <= Q * up * Pd
         assert_ne!(cmp_products(c.price_num * BPS, t, q * up, c.price_den), Ordering::Greater);
@@ -282,6 +373,7 @@ fn band_bounds_and_tightness() {
 #[test]
 fn graduation_cap() {
     let mut r = Rng(5);
+    let mut v = Vectors::new("graduation_cap");
     let mut grads = 0;
     for _ in 0..20_000 {
         let curve = random_curve(&mut r);
@@ -291,6 +383,7 @@ fn graduation_cap() {
         let b = r.amount(curve.quote.saturating_mul(2));
         let s = if r.next() % 2 == 0 { 0 } else { r.amount(curve.base / 3) };
         let c = clear(curve, p, b, s).unwrap();
+        v.clear(curve, p, b, s, 50, &[(b, buy_fee(b, 50))], &[s][..(s > 0) as usize]);
         // Never past the target, whatever happened.
         assert!(c.curve_after.quote <= gq);
         if c.graduates() {
@@ -298,8 +391,10 @@ fn graduation_cap() {
             assert_eq!(c.sell_eff, s, "sells must fill fully in a graduating glob");
             // Maximality: one more lamport of buys would cross the target (unless no buys are left).
             let limit = clear(curve, ClearParams { graduation_quote: u64::MAX, band_bps: band }, b, s).unwrap().buy_eff;
+            v.clear(curve, ClearParams { graduation_quote: u64::MAX, band_bps: band }, b, s, 0, &[], &[]);
             if c.buy_eff < limit {
                 let more = clear(curve, ClearParams { graduation_quote: u64::MAX, band_bps: 0 }, c.buy_eff + 1, s).unwrap();
+                v.clear(curve, ClearParams { graduation_quote: u64::MAX, band_bps: 0 }, c.buy_eff + 1, s, 0, &[], &[]);
                 assert!(more.curve_after.quote > gq);
             }
             // Lands exactly on the target: Q'_int(x) rises in steps of 0 or 1, so the largest x with
@@ -317,6 +412,7 @@ fn graduation_cap() {
 #[test]
 fn splitting_never_gains() {
     let mut r = Rng(6);
+    let mut v = Vectors::new("splitting_never_gains");
     for _ in 0..20_000 {
         let curve = random_curve(&mut r);
         let p = random_params(&mut r, curve);
@@ -324,13 +420,14 @@ fn splitting_never_gains() {
         let a1 = r.range(1, a - 1);
         let other = r.amount(curve.base / 2);
         let c = clear(curve, p, a, other).unwrap();
+        let o1 = r.range(1, other.max(2) - 1).min(other);
+        v.clear(curve, p, a, other, 0, &[(a, 0), (a1, 0), (a - a1, 0)], &[other, o1, other - o1][..if o1 < other { 3 } else { 1 }]);
         let whole = buyer_fill(&c, a, 0).unwrap();
         let x = buyer_fill(&c, a1, 0).unwrap();
         let y = buyer_fill(&c, a - a1, 0).unwrap();
         assert!(x.tokens + y.tokens <= whole.tokens);
         assert!(x.quote_refund + y.quote_refund <= whole.quote_refund);
         let sw = seller_fill(&c, other, 0).unwrap();
-        let o1 = r.range(1, other.max(2) - 1).min(other);
         if o1 < other {
             let s1 = seller_fill(&c, o1, 0).unwrap();
             let s2 = seller_fill(&c, other - o1, 0).unwrap();
@@ -343,6 +440,7 @@ fn splitting_never_gains() {
 #[test]
 fn limit_check() {
     let mut r = Rng(7);
+    let mut v = Vectors::new("limit_check");
     for _ in 0..10_000 {
         let curve = random_curve(&mut r);
         let p = random_params(&mut r, curve);
@@ -361,6 +459,10 @@ fn limit_check() {
         let base = 1u64 << 40;
         let lo_q = mul_div(c.price_num, base as u128, c.price_den).unwrap() as u64;
         let hi_q = lo_q + 1;
+        for lq in [lo_q.saturating_sub(1), lo_q, hi_q, hi_q + 1] {
+            v.limit(curve, p, gb, gs, side, amt, LimitPrice { quote: lq, base });
+        }
+        v.clear(curve, p, b, s, 0, &[], &[]);
         let ok = |lq: u64| limit_ok(curve, p, gb, gs, side, amt, LimitPrice { quote: lq, base }).unwrap();
         match side {
             Side::Buy => {
@@ -382,6 +484,7 @@ fn limit_check() {
 #[test]
 fn launch_simulation_solvency() {
     let mut r = Rng(8);
+    let mut v = Vectors::new("launch_simulation_solvency");
     let mut graduated = 0;
     for _ in 0..300 {
         let g = r.range(10, 500) * SOL;
@@ -421,6 +524,9 @@ fn launch_simulation_solvency() {
             quote_vault += b as i128;
             base_vault += s as i128;
             let c = clear(curve, params, b, s).unwrap();
+            let vb: Vec<(u64, u64)> = buys.iter().map(|x| (x.1, x.2)).collect();
+            let vs: Vec<u64> = sells.iter().map(|x| x.1).collect();
+            v.clear(curve, params, b, s, fee_bps, &vb, &vs);
             for &(w, a, f) in &buys {
                 let x = buyer_fill(&c, a, f).unwrap();
                 holders[w] += x.tokens;

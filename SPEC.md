@@ -392,6 +392,12 @@ order. Delivery is a second step, and users should never have to do it.
   closes it sends `record_glob`, then `claim` for every order in that glob, batched several per transaction. It pays
   transaction fees, about 5,000 lamports per signature shared across the batch, and fronts each `Glob` account's rent
   for a few seconds. The 0.5% fee covers it easily.
+- **How it watches (2026-12-29).** It keeps every launch, order and recorded glob in memory, updated over one WebSocket
+  (program accounts, program logs, slots). Closed accounts aren't announced on the account stream, so delivered orders
+  are removed on the `Claimed` event. A full reread every 2 minutes is the backstop. If the connection drops, goes
+  silent for 10 s, or misses an update the reread found, the keeper reconnects, and polls every 2 s until it's back.
+- **Operating it.** `--dry-run` simulates every transaction and never sends one. `http://127.0.0.1:9464/metrics` (local
+  only, Prometheus format) has passes, sends, failures, alerts, reconnects, undelivered orders and the wallet balance.
 - **Alerts.** The keeper raises an alert if a closed glob stays unrecorded, or the open glob overruns its maximum
   length, by more than 10 slots. That is a monitoring signal, not a safety mechanism: nothing is at risk then, the open
   glob just runs long, and anyone can record.

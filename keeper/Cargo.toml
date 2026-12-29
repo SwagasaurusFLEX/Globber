@@ -11,6 +11,7 @@ description = "Claim-keeper (SPEC 5.1): settles closed globs, delivers every ord
 [dependencies]
 solana-rpc-client = "=4.3.0"
 solana-rpc-client-api = "=4.3.0"
+solana-pubsub-client = "=4.3.0"
 solana-account-decoder-client-types = "=4.3.0"
 solana-commitment-config = "3"
 solana-keypair = "3"

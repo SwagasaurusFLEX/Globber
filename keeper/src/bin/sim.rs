@@ -34,6 +34,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const SOL: u64 = 1_000_000_000;
+/// Charged by `create_launch` (program constant).
+const LAUNCH_FEE: u64 = 100_000_000;
 
 struct Rng(u64);
 impl Rng {
@@ -566,13 +568,18 @@ fn main() {
     let qv = pda(&[b"quote_vault", launch.as_ref()]);
     let fv = pda(&[b"fee_vault", launch.as_ref()]);
     check(rent_free(&rpc, &qv) == quote_dust, format!("trading vault holds only rounding dust ({quote_dust} lamports)"));
-    let fee_expected = fees_charged - fees_refunded;
-    check(rent_free(&rpc, &fv) == fee_expected, format!("fee vault = fees charged - refunded = {fee_expected} lamports"));
-    check(lg.fees_reserved == 0 && lg.fees_accrued == fee_expected, "fee counters: all earned, none reserved".into());
+    // The graduation cut (SPEC 15.6): 5% on top of the pool's share, paid into the fee vault.
+    let raise = lg.graduation_quote - lg.q0;
+    let cut = raise - (raise as u128 * 10_000).div_ceil(10_500) as u64;
+    let fee_expected = LAUNCH_FEE + fees_charged - fees_refunded + cut;
+    check(rent_free(&rpc, &fv) == fee_expected, format!("fee vault = launch fee + fees charged - refunded + graduation cut = {fee_expected} lamports (chain {})", rent_free(&rpc, &fv)));
+    check(lg.fees_reserved == 0 && lg.fees_accrued == fee_expected, format!("fee counters: all earned, none reserved (chain: {} earned, {} reserved)", lg.fees_accrued, lg.fees_reserved));
     let bv = pda(&[b"base_vault", launch.as_ref()]);
     check(token_amount(&rpc, &bv) as i128 == base_dust, format!("curve-sale vault holds only {base_dust} units of rounding dust"));
-    let raise = lg.graduation_quote - lg.q0;
-    check(lg.pool_quote_in + lg.pool_costs == raise, format!("raise {} = pool {} + Raydium costs {}", raise, lg.pool_quote_in, lg.pool_costs));
+    check(
+        lg.pool_quote_in + lg.pool_costs + cut == raise,
+        format!("raise {} = pool {} + Raydium costs {} + graduation cut {}", raise, lg.pool_quote_in, lg.pool_costs, cut),
+    );
     let rv = |m: &Pubkey| Pubkey::find_program_address(&[b"pool_vault", lg.amm_pool.as_ref(), m.as_ref()], &raydium.program).0;
     check(token_amount(&rpc, &rv(&NATIVE_MINT)) == lg.pool_quote_in, "Raydium SOL vault = pool_quote_in".into());
     check(token_amount(&rpc, &rv(&mint)) == lg.pool_base_in, "Raydium token vault = pool_base_in".into());

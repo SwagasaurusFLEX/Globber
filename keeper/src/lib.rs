@@ -243,6 +243,18 @@ pub fn read_cli_config(path: &str) -> (String, String) {
     (field("json_rpc_url"), field("keypair_path"))
 }
 
+/// `websocket_url` from a Solana CLI config, if it is set.
+pub fn cli_websocket_url(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v = text.lines().find_map(|l| l.trim().strip_prefix("websocket_url:"))?.trim().trim_matches(['"', '\'']).to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+/// Scheme and host of a URL: the rest can hold an API key, which must not end up in a log.
+fn host_only(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    url[start..].find(['/', '?']).map_or(url, |i| &url[..start + i])
+}
 
 /// Connect using a Solana CLI config. Prints the cluster, signer and balance before anything else, and
 /// exits if the cluster is mainnet (checked by genesis hash). Returns (client, wallet, is_devnet).
@@ -252,8 +264,11 @@ pub fn connect(config: &str) -> (RpcClient, Keypair, bool) {
     let keypair_path = keypair_path.replace('~', &home);
     let wallet = read_keypair_file(&keypair_path).unwrap_or_else(|e| panic!("reading keypair {keypair_path}: {e}"));
     let rpc = RpcClient::new_with_commitment(url.clone(), CommitmentConfig::confirmed());
-    let genesis = rpc.get_genesis_hash().expect("getGenesisHash").to_string();
-    println!("cluster: {url} (genesis {genesis})");
+    let genesis = rpc
+        .get_genesis_hash()
+        .unwrap_or_else(|e| panic!("getGenesisHash: {}", e.to_string().replace(url.trim_end_matches('/'), "<rpc>")))
+        .to_string();
+    println!("cluster: {} (genesis {genesis})", host_only(&url));
     println!("signer:  {}", wallet.pubkey());
     if genesis == MAINNET_GENESIS || url.contains("mainnet") {
         eprintln!("refusing to run against mainnet");

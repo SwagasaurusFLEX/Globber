@@ -3,7 +3,7 @@
 //! No external crates: a small SplitMix64 generator drives every test from fixed seeds, so runs are
 //! reproducible. Each property runs thousands of random globs.
 
-use globber_math::u256::{cmp_products, mul_div};
+use globber_math::u256::{cmp_products, mul_div, mul_div_ceil};
 use globber_math::*;
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -40,7 +40,9 @@ impl Rng {
     }
 }
 
-/// Parity vectors for the UI's JavaScript port of this crate (ui/src/math.js, checked by ui/test/math.test.mjs).
+/// Parity vectors for the two copies of this crate's math: the UI's JavaScript port (ui/src/math.js, checked by
+/// ui/test/math.test.mjs) and the Lean model behind the proofs (proofs/GlobberProofs/Model.lean, checked by
+/// proofs/Parity.lean). proofs/check.sh runs all three on the full set.
 /// Off unless the GLOBBER_VECTORS environment variable names a directory; then every property test also writes
 /// each clearing it checks, with the fills of its orders, to `<dir>/<test>.jsonl`. Recording never changes a test.
 struct Vectors(Option<std::io::BufWriter<std::fs::File>>);
@@ -93,6 +95,18 @@ impl Vectors {
             }
         }
         writeln!(w, "{j}").unwrap();
+    }
+
+    /// One case of the 256-bit routines: a*b/d both ways, and a*b against c*d.
+    fn u256(&mut self, a: u128, b: u128, c: u128, d: u128) {
+        let Some(w) = self.0.as_mut() else { return };
+        let s = |x: Option<u128>| x.map_or("none".into(), |v| v.to_string());
+        writeln!(
+            w,
+            r#"{{"k":"u256","a":"{a}","b":"{b}","c":"{c}","d":"{d}","div":"{}","ceil":"{}","cmp":"{:?}"}}"#,
+            s(mul_div(a, b, d)), s(mul_div_ceil(a, b, d)), cmp_products(a, b, c, d)
+        )
+        .unwrap();
     }
 
     /// One limit check and its answer.
@@ -579,4 +593,121 @@ fn launch_derivation_range() {
             Err(e) => panic!("unexpected {e:?}"),
         }
     }
+}
+
+/// Tiny and extreme inputs, including ones the program never allows: every branch and every error of `clear`.
+#[test]
+fn edge_cases() {
+    let mut r = Rng(10);
+    let mut v = Vectors::new("edge_cases");
+    let big = [1u64 << 56, (1 << 62) - 1, 1 << 62, (1 << 62) + 1, u64::MAX - 1, u64::MAX];
+    let mut caps = [0u32; 4];
+    let mut errors = std::collections::BTreeSet::new();
+    for i in 0..40_000u32 {
+        // Mostly 0..=12, where every rounding case shows up; sometimes a value at a limit.
+        let pick = |r: &mut Rng| if i % 4 == 3 && r.next() % 2 == 0 { big[r.range(0, 5) as usize] } else { r.range(0, 12) };
+        let curve = Curve { quote: pick(&mut r), base: pick(&mut r) };
+        let p = ClearParams {
+            graduation_quote: pick(&mut r),
+            band_bps: [0, 1, 200, 5000, 10_000, u16::MAX][r.range(0, 5) as usize],
+        };
+        let (b, s) = (pick(&mut r), pick(&mut r));
+        // One order holding the whole side, one holding part of it, one too large for the glob.
+        let part = |r: &mut Rng, n: u64| r.range(0, n.min(1 << 40));
+        let (b1, s1) = (part(&mut r, b), part(&mut r, s));
+        let buys = [(b, b / 200), (b1, 7), (b.saturating_add(1), 0)];
+        let sells = [s, s1, s.saturating_add(1)];
+        v.clear(curve, p, b, s, 50, &buys, &sells);
+        match clear(curve, p, b, s) {
+            Ok(c) => caps[c.cap as usize] += 1,
+            Err(e) => {
+                errors.insert(format!("{e:?}"));
+            }
+        }
+    }
+    assert!(caps.iter().all(|&n| n > 100), "a cap was rarely exercised: {caps:?}");
+    assert_eq!(errors.into_iter().collect::<Vec<_>>(), ["AlreadyGraduated", "EmptyGlob", "InvalidCurve", "Overflow"]);
+}
+
+/// The 256-bit routines on operands of every width, with the identity q*d <= a*b < (q+1)*d checked exactly.
+#[test]
+fn wide_arithmetic() {
+    let mut r = Rng(11);
+    let mut v = Vectors::new("wide_arithmetic");
+    let wide = |r: &mut Rng| {
+        let x = (r.next() as u128) << 64 | r.next() as u128;
+        match r.next() % 8 {
+            0 => u128::MAX - (x & 3),
+            1 => 1u128 << (x % 128),
+            2 => x & 3,
+            _ => x >> (r.next() % 128),
+        }
+    };
+    let mut fits = 0;
+    for _ in 0..40_000 {
+        let (a, b, c, d) = (wide(&mut r), wide(&mut r), wide(&mut r), wide(&mut r));
+        v.u256(a, b, c, d);
+        if let Some(q) = mul_div(a, b, d) {
+            fits += 1;
+            assert_ne!(cmp_products(q, d, a, b), Ordering::Greater);
+            if let Some(q1) = q.checked_add(1) {
+                assert_eq!(cmp_products(q1, d, a, b), Ordering::Greater);
+            }
+        }
+    }
+    assert!(fits > 10_000);
+}
+
+/// The committed sample (ui/test/vectors/sample.jsonl) is what the JavaScript port and the Lean model are checked
+/// against everywhere. Recording its clearings again must give the same lines, so a change to this crate's math
+/// cannot pass here while the copies still match an old answer.
+#[test]
+fn committed_sample_is_current() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/test/vectors/sample.jsonl");
+    let text = std::fs::read_to_string(root).unwrap();
+    // The recorder writes fixed key names and digits only, so plain searching is enough to read it back.
+    let field = |line: &str, key: &str| -> String {
+        let at = line.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("no {key} in {line}")) + key.len() + 3;
+        line[at..].trim_start_matches('"').chars().take_while(|c| c.is_ascii_alphanumeric()).collect()
+    };
+    let num = |line: &str, key: &str| field(line, key).parse::<u128>().unwrap();
+    // First `n` fields of each entry of the "buys" / "sells" array.
+    let rows = |line: &str, key: &str| -> Vec<Vec<String>> {
+        let Some(at) = line.find(&format!("\"{key}\":[")) else { return vec![] };
+        let body = &line[at + key.len() + 4..];
+        let end = if body.starts_with(']') { 0 } else { body.find("]]").unwrap() };
+        body[..end].split("],").filter(|x| !x.is_empty())
+            .map(|x| x.trim_start_matches('[').split(',').map(|y| y.trim_matches('"').to_string()).collect()).collect()
+    };
+    let path = std::env::temp_dir().join(format!("globber-sample-{}.jsonl", std::process::id()));
+    let mut v = Vectors(Some(std::io::BufWriter::new(std::fs::File::create(&path).unwrap())));
+    let mut expected = Vec::new();
+    for line in text.lines() {
+        let curve = || Curve { quote: num(line, "q") as u64, base: num(line, "t") as u64 };
+        let params = || ClearParams { graduation_quote: num(line, "grad") as u64, band_bps: num(line, "band") as u16 };
+        match field(line, "k").as_str() {
+            "clear" => {
+                let buys: Vec<(u64, u64)> = rows(line, "buys").iter().map(|x| (x[0].parse().unwrap(), x[1].parse().unwrap())).collect();
+                let sells: Vec<u64> = rows(line, "sells").iter().map(|x| x[0].parse().unwrap()).collect();
+                v.clear(curve(), params(), num(line, "b") as u64, num(line, "s") as u64, num(line, "fee_bps") as u16, &buys, &sells);
+            }
+            "limit" => {
+                let side = if field(line, "sell") == "true" { Side::Sell } else { Side::Buy };
+                let limit = LimitPrice { quote: num(line, "lq") as u64, base: num(line, "lb") as u64 };
+                v.limit(curve(), params(), num(line, "gb") as u64, num(line, "gs") as u64, side, num(line, "amount") as u64, limit);
+            }
+            "u256" => v.u256(num(line, "a"), num(line, "b"), num(line, "c"), num(line, "d")),
+            "close" => continue, // recorded and checked by programs/globber/tests/close_vectors.rs
+            k => panic!("unknown case kind {k}"),
+        }
+        expected.push(line);
+    }
+    drop(v);
+    let got = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(expected.len() > 1000);
+    for (g, e) in got.lines().zip(&expected) {
+        assert_eq!(&g, e, "the Rust math no longer gives the recorded answer");
+    }
+    assert_eq!(got.lines().count(), expected.len());
 }

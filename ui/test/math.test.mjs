@@ -6,7 +6,9 @@
 // clearing and fill it checks when GLOBBER_VECTORS is set). Two sets:
 //   - test/vectors/sample.jsonl: a committed slice, so this runs anywhere;
 //   - all of them, when present: GLOBBER_VECTORS=$PWD/target/math-vectors cargo test -p globber-math --release --test properties
-//     (from the repo root; ~230k cases, ~110 MB, kept out of git). Point GLOBBER_VECTORS at another directory to use it.
+//     (from the repo root; ~310k cases, ~130 MB, kept out of git). Point GLOBBER_VECTORS at another directory to use it.
+//     The close-rule cases come from `cargo test -p globber --release --test close_vectors`.
+// The Lean model behind the proofs reads the same files; proofs/check.sh runs Rust, Lean and JS together.
 // Every field must be identical: price_num/price_den, buy_eff, sell_eff, tokens, curve after, cap, and every fill.
 
 import { test } from "node:test";
@@ -25,8 +27,27 @@ const SOL = 1_000_000_000n, MTOK = 1_000_000n * 1_000_000n;
 
 const errName = e => (e instanceof M.MathError ? e.code : (() => { throw e; })());
 
+const orNone = f => { try { return String(f()); } catch (e) { errName(e); return "none"; } };
+const bytes = hex => Uint8Array.from(hex.match(/../g), x => parseInt(x, 16));
+
 /** Check one recorded case. Returns nothing; throws with the case on any difference. */
-function check(v) {
+async function check(v) {
+  if (v.k === "u256") {
+    const [a, b, c, d] = [v.a, v.b, v.c, v.d].map(BigInt);
+    assert.equal(orNone(() => M.mulDiv(a, b, d)), v.div);
+    assert.equal(orNone(() => M.mulDivCeil(a, b, d)), v.ceil);
+    assert.equal(a * b < c * d ? "Less" : a * b > c * d ? "Greater" : "Equal", v.cmp);
+    return;
+  }
+  if (v.k === "close") {
+    const launch = bytes(v.launch), globId = BigInt(v.glob_id), threshold = BigInt(v.threshold);
+    const hashes = new Map(v.slots.map(([slot, hash]) => [BigInt(slot), bytes(hash)]));
+    for (const [, hash, closes] of v.slots) assert.equal((await M.flipValue(bytes(hash), launch, globId)) < threshold ? "1" : "0", closes);
+    const got = await M.closedAt({ launch, globId, openSlot: BigInt(v.open), minSlots: v.min, maxSlots: v.max, threshold,
+      checkedTo: BigInt(v.checked_to) }, hashes, BigInt(v.now));
+    assert.equal(got === null ? "none" : String(got), v.out);
+    return;
+  }
   const curve = { quote: BigInt(v.q), base: BigInt(v.t) }, params = { graduationQuote: BigInt(v.grad), bandBps: v.band };
   if (v.k === "limit") {
     let got;
@@ -64,7 +85,7 @@ async function runFile(file) {
   for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
     if (!line) continue;
     const v = JSON.parse(line);
-    try { check(v); } catch (e) { e.message = `${path.basename(file)} line ${n + 1}: ${e.message}\ncase: ${line}`; throw e; }
+    try { await check(v); } catch (e) { e.message = `${path.basename(file)} line ${n + 1}: ${e.message}\ncase: ${line}`; throw e; }
     n++;
   }
   return n;

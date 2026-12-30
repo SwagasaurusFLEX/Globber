@@ -16,7 +16,15 @@ cases. The proofs cover the math, not the whole deployed program.
 Needs `cargo`, `node` and [Lean](https://lean-lang.org/install/) (`elan` reads the version from `lean-toolchain`).
 The first run downloads
 Lean and a prebuilt Mathlib (about 12 GB on disk) and compiles the Rust dependencies, so it takes longer.
-Pinned: Lean 4.37.1, Mathlib v4.37.1 (exact commits in `lake-manifest.json`).
+## Version these claims refer to
+
+| | |
+|---|---|
+| Globber (proofs, Rust math, program) | commit [`9f31e266c61d51cfd6eff7ccbcd28fda18ec5879`](https://github.com/SwagasaurusFLEX/Globber/tree/9f31e266c61d51cfd6eff7ccbcd28fda18ec5879) |
+| Lean | 4.37.1, commit `6be762c4573d467cf3159beda61a8e74cc269a36` |
+| Mathlib | v4.37.1, commit `58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf` (all packages: `lake-manifest.json`) |
+
+After changing the math or the proofs, run `check.sh` and update the commit here.
 
 The script runs the Rust tests, compiles the proofs, fails on `sorry` or any axiom beyond Lean's standard three
 (`propext`, `Classical.choice`, `Quot.sound`), replays the proofs with `leanchecker`, and compares Rust, Lean and
